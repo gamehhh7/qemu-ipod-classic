@@ -1,8 +1,8 @@
-# iPod Classic 7 桌面版 R141
+# iPod Classic 7 桌面版 R142
 
-在已安装的 Windows 项目中双击 `bin/iPodClassic7.exe`。窗口标题会显示 R141。安装更新后，原有的启动路径和个人虚拟磁盘保持不变。
+在已安装的 Windows 项目中双击 `bin/iPodClassic7.exe`。窗口标题会显示 R142。安装更新后，原有的启动路径和个人虚拟磁盘保持不变。
 
-[更新记录](CHANGELOG.md) · [使用与验证](R141-20261212.md) · [设备实现](acceptance/recovery-20261212/DEVICE-NOTES.md) · [测量结果](acceptance/recovery-20261212/EVIDENCE.json)
+[更新记录](CHANGELOG.md) · [使用与验证](R142-20261213.md) · [设备实现](acceptance/recovery-20261212/DEVICE-NOTES.md) · [测量结果](acceptance/recovery-20261212/EVIDENCE.json)
 
 ## 直接上手
 
@@ -14,7 +14,7 @@
 
 ## 当前支持范围
 
-这次更新修复了 MP3 双缓冲的错位、长时间闲置后的 Hold 唤醒，以及固件等待视频硬件完成而卡住的问题。视频由原固件控制，已验证 H.264 Baseline 逐行 I/P、CAVLC 和 AAC-LC。遇到超出声卡排队余量的系统停顿仍可能短暂静音。模拟器没有实现原芯片的逐周期时序。
+R142 修复切歌后 48 kHz 音乐降调、变慢和部分 Apple 无损歌曲被跳过的问题。保留双缓冲、Hold 唤醒和视频播放修复。视频由原固件控制，已验证 H.264 Baseline 逐行 I/P、CAVLC 和 AAC-LC。遇到超出声卡排队余量的系统停顿仍可能短暂静音。模拟器没有实现原芯片的逐周期时序。
 
 USB、iTunes 和 Apple 设备 App 的同步与恢复流程未在本轮重新验收。请保留已有的设备配置、原始只读镜像、固件和整个 `userdata` 目录。对同一个覆盖层只运行一个可写后端。已有虚拟磁盘无需重新创建或格式化。
 

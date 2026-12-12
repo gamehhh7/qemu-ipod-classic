@@ -1,29 +1,30 @@
 {
-  "release": "R141",
-  "date": "2026-12-12",
-  "profile": "iPod Classic 7 desktop / S5L8702 / stock revB 2.0.4",
-  "branch": "classic7-desktop",
-  "base_qemu_commit": "1c33be87c7e97b56053142ae9d7f0686feaed504",
-  "installed_entry": "bin/iPodClassic7.exe",
-  "installed_engine": "engine/qemu-system-arm-classic7.exe",
-  "launcher_sha256": "791e5bdd761abe8dd9fc6c0536c51fbceb0fa4458c50c743795e5ac30490fa3a",
-  "engine_sha256": "7d6ca0085d86cc8049e31b6822a4a37c6ec5e0061399199719192fffe458c00b",
-  "source": "Classic7.cs",
-  "rebuild": "build_engine.py",
-  "local_verify": "verify_delivery.py",
-  "history": "CHANGELOG.md",
-  "usage": "R141-20261212.md",
-  "measurements": "acceptance/recovery-20261212/EVIDENCE.json",
-  "storage": "Supply firmware and seed separately. Keep existing personal storage, identity and configuration. One writer per overlay.",
-  "coverage": [
-    "MP3 playback with menu and game activity",
-    "Natural standby and Hold wake",
-    "Progressive H.264 Baseline CAVLC I/P with AAC-LC"
-  ],
-  "limitations": [
-    "No cycle-level claim",
-    "Very long host stalls can produce silence",
-    "Physical sound/display latency unmeasured",
-    "USB and device sync not retested"
-  ]
+ "release": "R142",
+ "date": "2026-12-13",
+ "profile": "iPod Classic 7 desktop / S5L8702 / stock revB 2.0.4",
+ "branch": "classic7-desktop",
+ "base_qemu_commit": "1c33be87c7e97b56053142ae9d7f0686feaed504",
+ "installed_entry": "bin/iPodClassic7.exe",
+ "installed_engine": "engine/qemu-system-arm-classic7.exe",
+ "launcher_sha256": "9f055cc8957584ef7603eaa7987db3fc09c2353ce8b9b1886925cf5abe980337",
+ "engine_sha256": "9a5915862765f19687d892dafd0bce6e2d4fd33fe0a4b42ce128675bb71440f9",
+ "source": "Classic7.cs",
+ "rebuild": "build_engine.py",
+ "local_verify": "verify_delivery.py",
+ "history": "CHANGELOG.md",
+ "usage": "R142-20261213.md",
+ "measurements": "acceptance/recovery-20261212/EVIDENCE.json",
+ "storage": "Supply firmware and seed separately. Keep existing personal storage, identity and configuration. One writer per overlay.",
+ "coverage": [
+  "44.1 and 48 kHz MP3 and 16-bit stereo ALAC",
+  "36 consecutive manual track starts on the release core",
+  "Pause, resume, seek and AAC video to ALAC transition",
+  "R141 sleep, Hold wake and Baseline H.264 support retained"
+ ],
+ "limitations": [
+  "No cycle-level claim",
+  "Very long host stalls can produce silence",
+  "Physical sound/display latency unmeasured",
+  "USB and device sync not retested"
+ ]
 }

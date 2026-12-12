@@ -214,7 +214,7 @@ sealed class ClassicForm : Form {
     System.Windows.Forms.Timer holdTimer,pollTimer,paintTimer; Queue<Action> inputs=new Queue<Action>(); AutoResetEvent inputSignal=new AutoResetEvent(false);Thread inputThread;bool hKeyDown;
     string notice=""; int dirty=1,lcdScale;long shownSequence=-1,paintCount,presentCount,metricReceived,metricPresented;DateTime metricTime=DateTime.UtcNow;Bitmap chrome,uiFrame;string chromeKey="";int rfbTestPort;bool displayTest,usbTest,persistInit,earlyUsb,postBootUsb,reconnectUsb;public bool StateSamples;HashSet<int> snapshotTimes=new HashSet<int>(); int maxSeconds; DateTime started=DateTime.UtcNow;bool testMode;int testStage;
     public ClassicForm(string path,int seconds,bool selfTest,bool synthetic,bool usbScenario,bool initializeDisk,bool earlyCable,bool postBootCable,bool reconnect,int rfbPort){root=path;maxSeconds=seconds;testMode=selfTest;displayTest=synthetic;usbTest=usbScenario;persistInit=initializeDisk;earlyUsb=earlyCable;postBootUsb=postBootCable;reconnectUsb=reconnect;rfbTestPort=rfbPort;
-        Text="iPod Classic 7 · R141";AutoScaleMode=AutoScaleMode.None;ClientSize=new Size(528,820);MinimumSize=new Size(538,859);BackColor=Color.FromArgb(245,245,243);
+        Text="iPod Classic 7 · R142";AutoScaleMode=AutoScaleMode.None;ClientSize=new Size(528,820);MinimumSize=new Size(538,859);BackColor=Color.FromArgb(245,245,243);
         SetStyle(ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.UserPaint,true);
         Icon=SystemIcons.Application;KeyPreview=true;StartPosition=FormStartPosition.CenterScreen;
         engine=new Engine(root);engine.NativeUsb=!persistInit;engine.PersistentDisk=true;engine.Changed+=RequestPaint;

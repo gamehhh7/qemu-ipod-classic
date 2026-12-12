@@ -822,11 +822,15 @@ static uint32_t sm1_exec_ld(uint64_t addr)
 static uint32_t sm1_exec_fnv1a(uint64_t addr, size_t n)
 {
     uint32_t h = 2166136261u;
-    for (size_t i = 0; i < n; i++) {
-        uint8_t b;
-        cpu_physical_memory_read(addr + i, &b, 1);
-        h ^= b;
-        h *= 16777619u;
+    uint8_t buf[512];
+    while (n) {
+        size_t block = n < sizeof(buf) ? n : sizeof(buf);
+        cpu_physical_memory_read(addr, buf, block);
+        for (size_t i = 0; i < block; i++) {
+            h = (h ^ buf[i]) * 16777619u;
+        }
+        addr += block;
+        n -= block;
     }
     return h;
 }
@@ -949,16 +953,20 @@ static void sm1_exec_kick(IPodClassicSM1State *s, uint32_t value)
  *     its submit chain, the completion handshake, the render pump, the
  *     codec-buffer dispenser, the DMA and the I2S all stay real.
  *
- *   - the decode core is minimp3 (public domain; bit-reservoir aware via
+ *   - the MP3 core is minimp3 (public domain; bit-reservoir aware via
  *     L3_restore_reservoir), included above with no SIMD. The decoder state
- *     persists across kicks, exactly like the silicon's main-data window.
+ *     persists across kicks of the same stream. AAC and Apple Lossless use
+ *     the block decoders in c7_dec.c behind this same guest interface.
  *
  * Output contract used by revB 2.0.4. The firmware status checks at
  * 080bdd1c..080bdd3c read the status descriptor at 2203ff28. The buffer
  * calculation at 080bdd40..080bdd70 then uses the slot array at 22038000:
  * +2 = number of slots, +4 = stride in 16-bit samples, +10+i*4 = ready,
- * +12+i*4 = sample count. The two 4608-byte slots at 22038100 and
- * 22039300 end at 2203a500, below the guest's save/restore region.
+ * +12+i*4 = sample count. MP3/AAC use two 4608-byte slots ending at
+ * 2203a500. The ALAC program uses the same base with one complete frame
+ * per completion (up to 16384 bytes, ending at 2203c100). The active
+ * ALAC banks leave that area available. Do not reach the live words at
+ * 2203c400 or reuse this geometry when the MP3 program is loaded.
  * The selected slot is published before the existing completion interrupt.
  *
  * Deliberately NOT touched: the legacy SM1_SLOTS/SM1_DECODE experiments
@@ -975,6 +983,9 @@ static void sm1_exec_kick(IPodClassicSM1State *s, uint32_t value)
 #define SM1_ENGINE_SLOT_BYTES  (SM1_ENGINE_SLOT_SAMPLES * 2)   /* 4608 B */
 #define SM1_ENGINE_MAX_SLOTS   2
 #define SM1_ENGINE_REC_MAX     16
+#define SM1_ALAC_SLOT_SAMPLES   (C7_ALAC_FRAMES * 2)
+_Static_assert(SM1_ENGINE_PCM + SM1_ALAC_SLOT_SAMPLES * 2 <= 0x2203c100ull,
+               "ALAC mailbox exceeds program workspace");
 
 static bool sm1_engine_on(void)
 {
@@ -984,7 +995,7 @@ static bool sm1_engine_on(void)
         on = (e && *e && *e != '0') ? 1 : 0;
         if (on) {
             fprintf(stderr, "SM1ENGINE: executor milestone-2 armed -- kick decodes "
-                    "the input frame (minimp3 core) and delivers it through the "
+                    "the input frame (MP3/AAC/ALAC) and delivers it through the "
                     "slot contract at 0x22038100 with VIC-18 completion\n");
         }
     }
@@ -1018,6 +1029,41 @@ static uint16_t sm1_engine_r16(uint64_t addr)
     uint16_t le = 0;
     cpu_physical_memory_read(addr, &le, 2);
     return le16_to_cpu(le);
+}
+
+/* One SM1 on this board. The device and its callbacks run under BQL.
+ * An upload, including an upload of the same program after a seek, starts
+ * a separate stream. Keep the old clock through the last DMA burst. */
+typedef enum Sm1Program {
+    SM1_PROGRAM_NONE,
+    SM1_PROGRAM_MP3,
+    SM1_PROGRAM_AAC,
+    SM1_PROGRAM_ALAC
+} Sm1Program;
+
+static Sm1Program sm1_current_program;
+
+static Sm1Program sm1_loaded_program(void)
+{
+    /* The shorter ALAC program leaves old code at +0xc00. Match both
+     * banks at the program starts first. Parameter words can also outlive
+     * the program, so neither a packet prefix nor the config selects it. */
+    if (sm1_exec_fnv1a(0x22020000, 512) == 0x52757316 &&
+        sm1_exec_fnv1a(0x22024000, 512) == 0xd13b6f13) {
+        return SM1_PROGRAM_ALAC;
+    }
+    if (sm1_exec_fnv1a(0x22020c00, 64) == 0x9ba04eb8 &&
+        sm1_exec_fnv1a(0x22024c00, 64) == 0x02f2bdbd) {
+        return SM1_PROGRAM_AAC;
+    }
+    return SM1_PROGRAM_MP3;
+}
+
+static void sm1_stream_reset(void)
+{
+    c7_aac_reset();
+    c7_alac_reset();
+    sm1_current_program = SM1_PROGRAM_NONE;
 }
 
 /*
@@ -1184,20 +1230,32 @@ static void sm1_engine_tick(void *opaque)
 static volatile uint64_t c7_sm1_pcm_bytes;
 volatile uint64_t c7_sm1_frames;
 static volatile uint64_t c7_sm1_completions;
-/* Low-rate AAC must fit one 1024-frame SM1 transfer. Model the
- * board's effective playback clock for the loaded program separately
- * from the divider register. Retain it through the last DMA burst. */
+/* Effective PCM rate for the nominal I2S divider setting. */
 uint32_t c7_sm1_clock;
 static volatile uint32_t c7_sm1_last_hz;
 
 static QEMUTimer *engine_done_timer;
 
+/* A rejected AAC/ALAC packet is still a completed mailbox request.
+ * Leave the PCM and its ready flag untouched. */
+static void sm1_finish_empty(IPodClassicSM1State *s)
+{
+    sm1_engine_desc_update(s);
+    if (engine_done_timer) {
+        timer_mod(engine_done_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                  SM1_ENGINE_FRAME_NS);
+    }
+}
+
 static void sm1_engine_frame(IPodClassicSM1State *s, uint32_t value)
 {
     static mp3dec_t dec;
-    static bool dec_init;
-    static mp3d_sample_t pcm[MINIMP3_MAX_SAMPLES_PER_FRAME];
-    static uint8_t framebuf[4096];
+    static mp3d_sample_t pcm[C7_ALAC_FRAMES * 2];
+    static uint8_t framebuf[C7_ALAC_MAX_AU];
+    Sm1Program program = sm1_loaded_program();
+    bool alac = program == SM1_PROGRAM_ALAC;
+    bool aac = program == SM1_PROGRAM_AAC;
+    size_t max_input = alac ? sizeof(framebuf) : 4096;
     static unsigned kicks, filled;
     uint64_t head = value & ~1ull;
     uint32_t nbytes = 0;
@@ -1216,6 +1274,16 @@ static void sm1_engine_frame(IPodClassicSM1State *s, uint32_t value)
     /* a new kick: the previous frame's bit12 report is consumed */
     s->frame_pending = false;
 
+    if (program != sm1_current_program) {
+        if (sm1_current_program != SM1_PROGRAM_NONE) {
+            sm1_stream_reset();
+        }
+        if (program == SM1_PROGRAM_MP3) {
+            mp3dec_init(&dec);
+        }
+        sm1_current_program = program;
+    }
+
     /* walk the record chain; keep the last input record's bytes (the frame) */
     for (uint64_t rec = head; rec && rec >> 32 == 0; ) {
         uint32_t w0 = sm1_exec_ld(rec);
@@ -1223,9 +1291,12 @@ static void sm1_engine_frame(IPodClassicSM1State *s, uint32_t value)
         uint32_t w2 = sm1_exec_ld(rec + 8);
         uint32_t rn = w1 >> 16;
         uint64_t data = w2 & 0x7fffffffull;
-        if (rn && rn <= sizeof(framebuf) && data) {
-            cpu_physical_memory_read(data, framebuf, rn);
-            nbytes = rn;
+        if (rn && data) {
+            /* Do not decode an earlier record if the final one is too big. */
+            nbytes = rn <= max_input ? rn : 0;
+            if (nbytes) {
+                cpu_physical_memory_read(data, framebuf, nbytes);
+            }
         }
         if (!(w0 & ~1ull) || ++walk >= SM1_ENGINE_REC_MAX) {
             break;
@@ -1233,6 +1304,9 @@ static void sm1_engine_frame(IPodClassicSM1State *s, uint32_t value)
         rec = w0 & ~1ull;
     }
     if (!nbytes) {
+        if (aac || alac) {
+            sm1_finish_empty(s);
+        }
         if (playtrace == 1) {
             fprintf(stderr, "SM1ENGINE kick #%u: no input record payload vns=%"
                     PRId64 "\n", ++kicks, kick_vns);
@@ -1242,27 +1316,28 @@ static void sm1_engine_frame(IPodClassicSM1State *s, uint32_t value)
         return;
     }
 
-    if (!dec_init) {
-        mp3dec_init(&dec);
-        dec_init = true;
-    }
     mp3dec_frame_info_t info = {0};
     sm1_mp3_reservoir_deficit = false;
     sm1_mp3_reservoir_saved = false;
-    static bool was_aac;
-    /* Match the DSP program loaded by this firmware, never infer a codec
-     * from a random first byte of the payload. The AAC-LC program receives
-     * raw access units. Its sample-rate index is programmed at 2203ff06
-     * (retail ARM code 0809b000..0809b0e4). */
-    bool aac = sm1_exec_fnv1a(0x22020c00,64) == 0x9ba04eb8 &&
-               sm1_exec_fnv1a(0x22024c00,64) == 0x02f2bdbd;
     int nsamples;
-    if (was_aac != aac) {
-        c7_aac_reset();
-        mp3dec_init(&dec);
-        was_aac = aac;
-    }
-    if (aac) {
+    if (alac) {
+        /* revB 2.0.4: the audio task at 220106dc holds the active
+         * sample rate at +0x50. ALAC packets do not contain the rate.
+         * Element 0/1 is a single/pair in this SM1 program. */
+        C7AlacConfig cfg = {
+            .hz = sm1_exec_ld(0x2201072c),
+            .channels = 1 + (framebuf[0] >> 5),
+            .bits = sm1_engine_r16(0x2203ff04),
+            .multiplier = sm1_engine_r16(0x2203ff06),
+            .initial = sm1_engine_r16(0x2203ff0a),
+            .limit = sm1_engine_r16(0x2203ff08),
+        };
+        nsamples = c7_alac_decode(framebuf, nbytes, &cfg, pcm, sizeof(pcm));
+        info.hz = cfg.hz;
+        info.channels = cfg.channels;
+        info.frame_bytes = nbytes;
+    } else if (aac) {
+        /* AAC-LC rate index programmed at 2203ff06 by 0809b000..0809b0e4. */
         static const int hz[] = {
             96000, 88200, 64000, 48000, 44100, 32000,
             24000, 22050, 16000, 12000, 11025, 8000
@@ -1272,23 +1347,14 @@ static void sm1_engine_frame(IPodClassicSM1State *s, uint32_t value)
         unsigned div = s->i2s ? s->i2s->clkdiv : 0;
         /* SM1 reports source timing in the AAC configuration. The DAC
          * has its own clock. A slot must hold the entire converted block.
-         * Never override the clock, guest packet sizes or playback cursor. */
+         * Leave the divider, packet sizes and playback cursor intact. */
         int channels = c7_aac_channels(framebuf, nbytes);
         int target = div == 272 && rate > 44100 ?
                      S5L8702_I2S_MCLK_HZ / div : rate;
         int result = c7_aac_decode(framebuf, nbytes, rate, target, channels,
-                                   pcm, sizeof(pcm));
-        if (result <= 0) {
-            /* Consume a rejected AU without publishing a ready PCM slot.
-             * A failed decode is still a completed SM1 mailbox request. */
-            if (result < 0) {
-                c7_aac_reset();
-            }
-            sm1_engine_desc_update(s);
-            if (engine_done_timer) {
-                timer_mod(engine_done_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                          SM1_ENGINE_FRAME_NS);
-            }
+                                   pcm, SM1_ENGINE_SLOT_BYTES);
+        if (result < 0) {
+            c7_aac_reset();
         }
         info.channels = channels;
         info.hz = target;
@@ -1302,7 +1368,7 @@ static void sm1_engine_frame(IPodClassicSM1State *s, uint32_t value)
         h = (h ^ framebuf[i]) * 16777619u;
     }
     if (playtrace == 1 && nsamples > 0 && info.channels > 0 &&
-        nsamples * info.channels <= MINIMP3_MAX_SAMPLES_PER_FRAME) {
+        nsamples * info.channels <= C7_ALAC_FRAMES * 2) {
         for (int j = 0; j < nsamples * info.channels; j++) {
             pcm_nonzero += pcm[j] != 0;
         }
@@ -1319,6 +1385,10 @@ static void sm1_engine_frame(IPodClassicSM1State *s, uint32_t value)
                 info.channels, info.frame_bytes);
     }
     if (nsamples <= 0 || !info.channels) {
+        if (aac || alac) {
+            sm1_finish_empty(s);
+            return;
+        }
         /* A complete, valid Layer III input was consumed and its reservoir
          * saved. Report this executed operation using the same asynchronous
          * completion as a PCM-producing frame. Publish no PCM slot, ready
@@ -1346,18 +1416,31 @@ static void sm1_engine_frame(IPodClassicSM1State *s, uint32_t value)
      * which is what makes the audio task alternate pickup/submit (measured:
      * constant 0 = pickups without submits, constant 2 = submits without
      * pickups, both stall after 2-5 frames). */
+    unsigned pitch = alac ? SM1_ALAC_SLOT_SAMPLES : SM1_ENGINE_SLOT_SAMPLES;
+    if (alac) {
+        /* One kick consumes one packet. Splitting it over multiple
+         * kicks would discard the rest of every 4096-frame block. */
+        nslots = 1;
+    }
+    if (info.channels > 2 || (unsigned)nsamples > pitch / info.channels) {
+        sm1_finish_empty(s);
+        return;
+    }
     sm1_engine_w16(SM1_ENGINE_DESC + 0, 0x0003);
-    sm1_engine_w16(SM1_ENGINE_DESC + 4, SM1_ENGINE_SLOT_SAMPLES);
+    sm1_engine_w16(SM1_ENGINE_DESC + 4, pitch);
     sm1_engine_w16(SM1_ENGINE_ARRAY + 2, nslots);
     /* revB 2.0.4 acquire (080bdd40..080bdd70) reads the stride in
      * 16-bit samples from the array header, not the status descriptor.
      * A zero stride aliases slot 1 to slot 0 even as the ready bits advance.
      * Publish the fixed slot capacity before marking any slot ready. */
-    sm1_engine_w16(SM1_ENGINE_ARRAY + 4, SM1_ENGINE_SLOT_SAMPLES);
+    sm1_engine_w16(SM1_ENGINE_ARRAY + 4, pitch);
 
     /* Publish into the slot currently owned by the guest audio object. */
     size_t out = (size_t)nsamples * info.channels * sizeof(int16_t);
-    c7_sm1_clock = aac && info.hz < 44100 ? info.hz : 0;
+    /* With CLKDIV=272 the firmware uses the same setting for the
+     * 44.1 and 48 kHz families. Latch the decoded rate at the handoff
+     * to I2S. AAC has already been converted to its target rate. */
+    c7_sm1_clock = aac && info.hz >= 44100 ? 0 : info.hz;
     c7_sm1_last_hz = info.hz;
     c7_sm1_pcm_bytes += out;
     c7_sm1_frames++;
@@ -1367,10 +1450,10 @@ static void sm1_engine_frame(IPodClassicSM1State *s, uint32_t value)
         fprintf(stderr, "SM1ENGINE: guest slot index %u >= nslots %u (wrap)\n",
                 want, nslots);
     }
-    uint64_t dst = SM1_ENGINE_PCM + (uint64_t)i * SM1_ENGINE_SLOT_BYTES;
+    uint64_t dst = SM1_ENGINE_PCM + (uint64_t)i * pitch * sizeof(*pcm);
     cpu_physical_memory_write(dst, pcm, out);
-    sm1_engine_w16(SM1_ENGINE_ARRAY + 10 + i * 4, 1);
     sm1_engine_w16(SM1_ENGINE_ARRAY + 12 + i * 4, (uint16_t)(out / 2));
+    sm1_engine_w16(SM1_ENGINE_ARRAY + 10 + i * 4, 1);
     if (sm1_engine_verbose_frame(filled + 1)) {
         fprintf(stderr, "SM1ENGINE slot %u (guest idx %u) <- %zu B (%u stereo frames), fill #%u\n",
                 i, want, out, (unsigned)(out / 4), filled + 1);
@@ -1721,7 +1804,7 @@ static void ipod_classic_sm1_write(void *opaque, hwaddr offset,
         if (value & S5L8702_SM1_INTEN_FRAME) {
             /* This firmware arms the DSP after each program upload, even
              * when the codec family is unchanged (reopen or seek). */
-            c7_aac_reset();
+            sm1_stream_reset();
             if (!s->irq_armed) {
                 s->irq_armed = true;
                 fprintf(stderr, "SM1_IRQ: guest armed the engine interrupt "
@@ -1783,7 +1866,7 @@ static const MemoryRegionOps ipod_classic_sm1_ops = {
 static void ipod_classic_sm1_reset(DeviceState *dev)
 {
     IPodClassicSM1State *s = IPOD_CLASSIC_SM1(dev);
-    c7_aac_reset();
+    sm1_stream_reset();
     c7_sm1_clock = 0;
 
     memset(s->reg, 0, sizeof(s->reg));

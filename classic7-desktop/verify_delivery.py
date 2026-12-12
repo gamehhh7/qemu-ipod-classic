@@ -1,4 +1,4 @@
-"""Read-only R141 check. Does not boot the guest or access storage, USB or firmware."""
+"""Read-only R142 check. Does not boot the guest or access storage, USB or firmware."""
 from pathlib import Path, PurePosixPath
 import hashlib
 import re
@@ -28,7 +28,8 @@ def verify():
         if (not rel.parts or rel.is_absolute() or '..' in rel.parts or name in checked
                 or name != rel.as_posix() or rel.parts[0] not in {
                     'acceptance', 'bin', 'engine', 'src', 'Classic7.cs', 'CHANGELOG.md',
-                    'build_engine.py', 'verify_delivery.py', 'R141-20261212.md', 'WORK-STATE.json'
+                    'build_engine.py', 'verify_delivery.py', 'R141-20261212.md', 'R142-20261213.md',
+                    'README.md', 'CONTINUE-HERE.md', 'WORK-STATE.json'
                 } or not file.resolve().is_relative_to(ROOT)):
             raise ValueError('Invalid package path')
         checked.add(name)
@@ -46,7 +47,7 @@ def verify():
     if errors:
         print('\n'.join(errors))
         return 1
-    print('R141 OK: %d files, including the launcher, native core and 3 decoder DLLs.' % len(checked))
+    print('R142 OK: %d files, including the launcher, native core and 3 decoder DLLs.' % len(checked))
     return 0
 
 if __name__ == '__main__':

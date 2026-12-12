@@ -6,6 +6,7 @@
 #include "c7_dec.h"
 #include <libavcodec/avcodec.h>
 #include <libavutil/mem.h>
+#include <libavutil/intreadwrite.h>
 #include <libswresample/swresample.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,7 +25,8 @@ static void release_decoder(BlockDecoder *d)
     av_packet_free(&d->pkt);
 }
 
-static int init_decoder(BlockDecoder *d, enum AVCodecID id, int config)
+static int init_decoder(BlockDecoder *d, enum AVCodecID id,
+                        const uint8_t *config, int size)
 {
     const AVCodec *codec = avcodec_find_decoder(id);
     if (!codec || !(d->ctx = avcodec_alloc_context3(codec)) ||
@@ -35,14 +37,13 @@ static int init_decoder(BlockDecoder *d, enum AVCodecID id, int config)
     d->ctx->thread_type = 0;
     d->ctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
     d->ctx->err_recognition = AV_EF_EXPLODE;
-    if (id == AV_CODEC_ID_AAC) {
-        d->ctx->extradata = av_mallocz(2 + AV_INPUT_BUFFER_PADDING_SIZE);
+    if (size) {
+        d->ctx->extradata = av_mallocz(size + AV_INPUT_BUFFER_PADDING_SIZE);
         if (!d->ctx->extradata) {
             goto fail;
         }
-        d->ctx->extradata_size = 2;
-        d->ctx->extradata[0] = config >> 8;
-        d->ctx->extradata[1] = config;
+        d->ctx->extradata_size = size;
+        memcpy(d->ctx->extradata, config, size);
     }
     if (avcodec_open2(d->ctx, codec, NULL) < 0) {
         goto fail;
@@ -150,7 +151,8 @@ int c7_aac_decode(const uint8_t *data, size_t len, int hz, int target_hz,
     config = (2 << 11) | (index << 7) | (channels << 3);
     if (config != aac_config) {
         c7_aac_reset();
-        if (init_decoder(&aac, AV_CODEC_ID_AAC, config)) {
+        uint8_t asc[] = { config >> 8, config };
+        if (init_decoder(&aac, AV_CODEC_ID_AAC, asc, sizeof(asc))) {
             return -1;
         }
         aac_config = config;
@@ -219,6 +221,75 @@ int c7_aac_decode(const uint8_t *data, size_t len, int hz, int target_hz,
         }
     }
     return n * channels * sizeof(*pcm);
+}
+
+/* The guest already selected and demultiplexed the track. Reconstruct
+ * only the decoder configuration from the SM1 program's parameters. */
+static BlockDecoder alac;
+
+void c7_alac_reset(void)
+{
+    release_decoder(&alac);
+}
+
+int c7_alac_decode(const uint8_t *data, size_t len, const C7AlacConfig *cfg,
+                   int16_t *pcm, size_t capacity)
+{
+    uint8_t cookie[36] = { 0, 0, 0, 36, 'a', 'l', 'a', 'c' };
+    AVFrame *f;
+    unsigned n;
+    if (!data || !cfg || !pcm || len < 3 || len > C7_ALAC_MAX_AU ||
+        cfg->hz < 8000 || cfg->hz > 96000 ||
+        (cfg->channels != 1 && cfg->channels != 2) ||
+        (cfg->bits != 16 && cfg->bits != 20 && cfg->bits != 24) ||
+        cfg->multiplier > 255 || cfg->initial > 255 ||
+        !cfg->limit || cfg->limit > 31) {
+        return -1;
+    }
+    AV_WB32(cookie + 12, C7_ALAC_FRAMES);
+    cookie[17] = cfg->bits;
+    cookie[18] = cfg->multiplier;
+    cookie[19] = cfg->initial;
+    cookie[20] = cfg->limit;
+    cookie[21] = cfg->channels;
+    AV_WB32(cookie + 32, cfg->hz);
+
+    if (!alac.ctx || memcmp(cookie, alac.ctx->extradata, sizeof(cookie))) {
+        c7_alac_reset();
+        if (init_decoder(&alac, AV_CODEC_ID_ALAC, cookie, sizeof(cookie))) {
+            return -1;
+        }
+    }
+    if (decode_block(&alac, data, (int)len) < 0) {
+        goto fail;
+    }
+    f = alac.frame;
+    n = f->nb_samples;
+    if (!n || n > C7_ALAC_FRAMES || n > capacity / (cfg->channels * sizeof(*pcm)) ||
+        f->sample_rate != (int)cfg->hz ||
+        f->ch_layout.nb_channels != (int)cfg->channels ||
+        f->format != (cfg->bits == 16 ? AV_SAMPLE_FMT_S16P : AV_SAMPLE_FMT_S32P)) {
+        goto fail;
+    }
+    /* ALAC outputs planar, left-aligned samples. The hardware mailbox
+     * contains interleaved 16-bit words. The ARM mixer handles mono. */
+    for (unsigned c = 0; c < cfg->channels; c++) {
+        if (cfg->bits == 16) {
+            const int16_t *samples = (const int16_t *)f->data[c];
+            for (unsigned i = 0; i < n; i++) {
+                pcm[i * cfg->channels + c] = samples[i];
+            }
+        } else {
+            const int32_t *samples = (const int32_t *)f->data[c];
+            for (unsigned i = 0; i < n; i++) {
+                pcm[i * cfg->channels + c] = samples[i] >> 16;
+            }
+        }
+    }
+    return (int)n;
+fail:
+    c7_alac_reset();
+    return -1;
 }
 
 /* S5L8702 receives the CAVLC slice body, with header parameters and start
@@ -502,7 +573,7 @@ int c7_avc_run(C7AvcCore **ctx, const C7AvcRequest *j)
     }
     if (!s) {
         *ctx = s = calloc(1, sizeof(*s));
-        if (!s || init_decoder(&s->h, AV_CODEC_ID_H264, 0)) {
+        if (!s || init_decoder(&s->h, AV_CODEC_ID_H264, NULL, 0)) {
             c7_avc_free(ctx);
             return -2;
         }

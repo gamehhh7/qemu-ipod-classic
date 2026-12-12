@@ -1,9 +1,9 @@
 {
   "qemu_build": "K:/CodexResources/2026-09-30/ipod-emulation/qemu-fc1307/build",
   "codec_dlls": {
-    "avcodec-63.dll": "297f8e3f622a6a276eb103567df57e87c6a05045a07c77b49555ba8351172e15",
-    "avutil-61.dll": "feb72b1c6f2ec0c335bebc89f82d05982646088594785a2b498c875b00a26492",
-    "swresample-7.dll": "f3fb920e323d6bcd50c93321048c8ea655ff88b33217431429f6cc25a59ca993"
+    "avcodec-63.dll": "bf93be8d3b2ba08dfb375eac5ff77c0c48b7dc126fe4cd42289a323ebcdf78fe",
+    "avutil-61.dll": "a0ec4b6cb7dc51eef93294c14e6a40620570334580fe840b4ff015794491ad5b",
+    "swresample-7.dll": "4793175b770cef4e43bd7bd9de19c71f536c3d4ab7c94a0b17c2d408d31d962b"
   },
   "jobs": [
     [

@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 here=Path(__file__).resolve().parent
 base=Path('K:/CodexResources')
 stamp=datetime.datetime.now().strftime('%Y-%m-%d')
-default=base/stamp/'classic7-r141-build'
+default=base/stamp/'classic7-r142-build'
 def digest(f):return hashlib.sha256(f.read_bytes()).hexdigest()
 def stage(path,ffmpeg_prefix=None):
     project=here.parent.parent
@@ -60,7 +60,7 @@ def stage(path,ffmpeg_prefix=None):
         rsp.write_text(expand((here/'link.rsp').read_text(encoding='utf8')),encoding='utf8')
         run([str(compiler),'@'+str(rsp)])
         # Keep a stable PE export name independently of the launcher path.
-        shutil.copyfile(temp/'qemu-system-arm-classic7.r141.exe',out/'engine/qemu-system-arm-classic7.exe')
+        shutil.copyfile(temp/'qemu-system-arm-classic7.r142.exe',out/'engine/qemu-system-arm-classic7.exe')
         for name,want in config['codec_dlls'].items():
             dll=prefix/'bin'/name if prefix else project/'engine'/name
             if not dll.is_file() or (not prefix and digest(dll)!=want):

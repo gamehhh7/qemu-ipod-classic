@@ -1,8 +1,16 @@
 # iPod Classic 7 桌面版更新记录
 
+## R142 · 2026 年 12 月 13 日
+
+- 修复切到 48 kHz 音乐时降调和播放变慢的问题。MP3 与 Apple 无损均跟随当前歌曲的采样率。
+- 增加 SM1 无损解码与整包输出，修复部分 ALAC 歌曲超时后被自动跳过的问题。切歌、定位及从影片返回时重新识别解码程序。
+- 正式版依次切到 36 首，顺序正确。测量版完整播放 3 首，另对曲库中的 40 首音频做了逐包解码检查。
+
+继续使用 `bin\iPodClassic7.exe`，无需重新导入歌曲。[本次验证与限制](R142-20261213.md)
+
 ## R141 · 2026 年 12 月 12 日（UTC）
 
-本机用户继续打开 `bin\iPodClassic7.exe`，确认窗口标题带有 R141 即可。沿用原有固件、资料库和存档。
+R141 保留原有固件、资料库和存档。
 
 ### 音乐
 
@@ -32,4 +40,4 @@
 
 本轮覆盖 revB 2.0.4、逐行 H.264 Baseline I/P、CAVLC 和 AAC-LC。未实现逐周期硬件时序、CABAC、B 片或隔行视频。音频测量取自静音前的数据，显示测量使用离屏绘制，未测实体扬声器、蓝牙和显示器的延迟。USB 和设备同步未在本轮重测。
 
-[操作与实测](R141-20261212.md) · [设备说明](acceptance/recovery-20261212/DEVICE-NOTES.md) · [构建方法](acceptance/recovery-20261212/BUILD.md) · [测量数据](acceptance/recovery-20261212/EVIDENCE.json)
+[操作与实测](R141-20261212.md) · [设备说明](acceptance/recovery-20261212/DEVICE-NOTES.md) · [构建方法](acceptance/recovery-20261212/BUILD.md) · [R141 测量数据](https://github.com/gamehhh7/qemu-ipod-classic/blob/d9b054e1466f435d9c6f82dd4a5eb4563e19a43b/classic7-desktop/acceptance/recovery-20261212/EVIDENCE.json)

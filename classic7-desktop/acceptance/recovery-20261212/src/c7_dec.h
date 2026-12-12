@@ -27,6 +27,19 @@ typedef struct C7AvcCore C7AvcCore;
 int c7_avc_run(C7AvcCore **ctx, const C7AvcRequest *job);
 void c7_avc_free(C7AvcCore **ctx);
 
+/* SM1 Apple Lossless program. One access unit carries up to 4096
+ * samples per channel, including a possible short last packet. */
+#define C7_ALAC_FRAMES 4096
+#define C7_ALAC_MAX_AU (C7_ALAC_FRAMES * 2 * 3 + 16)
+
+typedef struct C7AlacConfig {
+    unsigned hz, channels, bits, multiplier, initial, limit;
+} C7AlacConfig;
+
+void c7_alac_reset(void);
+int c7_alac_decode(const uint8_t *data, size_t len, const C7AlacConfig *cfg,
+                   int16_t *pcm, size_t capacity);
+
 void c7_aac_reset(void);
 int c7_aac_channels(const uint8_t *data, size_t len);
 int c7_aac_decode(const uint8_t *data, size_t len, int hz, int target_hz,

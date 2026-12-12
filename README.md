@@ -359,7 +359,7 @@ The wiki is in Spanish.
 
 ## Windows Classic7 desktop overlay
 
-[`classic7-desktop/`](classic7-desktop/) contains the Windows shell and device-model overlay based on `1c33be87`. The [R141 update](classic7-desktop/CHANGELOG.md) corrects the SM1 audio buffer stride and Hold wake path. It also implements a firmware-driven S5L8702 AVC device for tested H.264 Baseline streams. The [device notes](classic7-desktop/acceptance/recovery-20261212/DEVICE-NOTES.md) and [build instructions](classic7-desktop/MIGRATION-HANDOFF.md) describe the scope and limitations. This branch contains source and test results only. Supply your own firmware and storage.
+[`classic7-desktop/`](classic7-desktop/) contains the Windows shell and device-model overlay based on `1c33be87`. The [R142 update](classic7-desktop/CHANGELOG.md) fixes slow, low-pitched 48 kHz tracks and supports Apple Lossless playback through SM1. It retains the earlier Hold wake and firmware-driven H.264 Baseline support. The [device notes](classic7-desktop/acceptance/recovery-20261212/DEVICE-NOTES.md) and [build instructions](classic7-desktop/MIGRATION-HANDOFF.md) describe the scope and limitations. This branch contains source and test results only. Supply your own firmware and storage.
 
 ---
 

@@ -1,4 +1,4 @@
-# Classic7 R141 source update
+# Classic7 R142 source update
 
 The `classic7-desktop` branch of `gamehhh7/qemu-ipod-classic` carries the Windows desktop overlay and device patches for QEMU base `1c33be87`. See the [change log](CHANGELOG.md), [build notes](acceptance/recovery-20261212/BUILD.md) and [measurements](acceptance/recovery-20261212/EVIDENCE.json).
 
