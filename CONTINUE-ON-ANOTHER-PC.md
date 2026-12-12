@@ -1,5 +1,5 @@
-# Continue Classic7 work on another PC
+# Continue Windows Classic7 work on another PC
 
-Latest: [R140 closeout and migration handoff](classic7-desktop/CLOSEOUT-20261116.md), 2026-11-16. Repair is stopped at the user's request; audio is NOT FIXED.
+R141 was prepared on 2026-12-12. Start with [migration and dependencies](classic7-desktop/MIGRATION-HANDOFF.md), [release notes](classic7-desktop/CHANGELOG.md) and [measurement scope](classic7-desktop/acceptance/recovery-20261212/EVIDENCE.json).
 
-This branch contains a source checkpoint, not firmware, music, a virtual disk, or a portable executable package. Read the handoff before building or restoring. Existing local incremental recipes depend on the documented QEMU build and MinGW paths; clean-machine reproducibility has not been accepted. Do not auto-resume experiments or use historical PIDs.
+This branch contains source, tests and documentation. Bring your own compatible firmware, seed and personal storage. Back up the entire userdata directory while the emulator is stopped. Keep a single writer per virtual disk. [Earlier R140 notes](classic7-desktop/CLOSEOUT-20261116.md) describe the previous state.

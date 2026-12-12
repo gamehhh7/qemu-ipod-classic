@@ -67,7 +67,8 @@ sealed class Engine : IDisposable {
     readonly bool diagnostics=Environment.GetEnvironmentVariable("CLASSIC7_DIAGNOSTICS")=="1";
     readonly bool deterministic=Environment.GetEnvironmentVariable("CLASSIC7_DETERMINISTIC")!="0";
     string root; int qmpPort,ipcPort,vncPort; JavaScriptSerializer json=new JavaScriptSerializer();
-    const string Python=@"C:\Users\hhh\AppData\Local\Programs\Python\Python311\python.exe";
+    static readonly string Python=Environment.GetEnvironmentVariable("CLASSIC7_PYTHON") ??
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs","Python","Python311","python.exe");
     const string Runtime=@"K:\CodexResources\2026-09-30\ipod-emulation\qemu-fc1307\playback-runtime";
     const string Payload=@"K:\CodexResources\2026-10-08\ipod-game-recovery\candidate\revb204-osos.recovered.payload.bin";
     const string Seed=@"K:\CodexResources\2026-10-01\zcode-delegation\quota-fallback\acceptance\media\E-revb35-two-songs.img";
@@ -104,13 +105,13 @@ sealed class Engine : IDisposable {
         // clocking, I2C can finish the next byte before the previous ISR tail
         // clears/resumes it, replaying IICDS and corrupting PMU measurements.
         // Keep the unpaced clock available only as an explicit diagnostic mode.
-        string icountShift=Environment.GetEnvironmentVariable("CLASSIC7_ICOUNT_SHIFT")??"3";if(icountShift!="3"&&icountShift!="auto")throw new IOException("Invalid instruction clock mode");
+        string icountShift=Environment.GetEnvironmentVariable("CLASSIC7_ICOUNT_SHIFT")??"auto";if(icountShift!="3"&&icountShift!="auto")throw new IOException("Invalid instruction clock mode");
         string timing=deterministic?" -icount shift="+icountShift+",align=off,sleep=on":"";
-        string args="-L "+Quote(dataDir)+" -M "+machine+" -kernel "+Quote(Payload)+" -accel tcg,thread=single"+timing+" -display none -serial null -monitor none -audio dsound,id=classic7,out.frequency=44100,out.channels=2,out.format=s16 -qmp tcp:127.0.0.1:"+qmpPort+",server=on,wait=off -vnc 127.0.0.1:"+(vncPort-5900)+" -global pcf50635.usb-connected=off -global s5l8702-usb-device-core.experimental-link-v0=on";
+        string args="-L "+Quote(dataDir)+" -M "+machine+" -kernel "+Quote(Payload)+" -accel tcg,thread=single"+timing+" -display none -serial null -monitor none -audio dsound,id=classic7,out.frequency=44100,out.buffer-length=200000,out.channels=2,out.format=s16 -qmp tcp:127.0.0.1:"+qmpPort+",server=on,wait=off -vnc 127.0.0.1:"+(vncPort-5900)+" -global pcf50635.usb-connected=off -global s5l8702-usb-device-core.experimental-link-v0=on";
         string debugPortText=Environment.GetEnvironmentVariable("CLASSIC7_GDB_PORT");int debugPort;
         if(!String.IsNullOrEmpty(debugPortText)){if(!Int32.TryParse(debugPortText,out debugPort)||debugPort<1024||debugPort>65535)throw new IOException("Invalid local debugger port");args+=" -gdb tcp:127.0.0.1:"+debugPort;}
         Log("execution_mode",new {tcg="normal dynamic translation",clock=deterministic?"instruction-count":"standard virtual clock",diagnostics=diagnostics});
-        var qi=Info(exe,args);qi.EnvironmentVariables["FC1307_BACKEND"]="1";qi.EnvironmentVariables["FC1307_IPC_ADDR"]="127.0.0.1:"+ipcPort;
+        var qi=Info(exe,args);qi.EnvironmentVariables["CLASSIC7_AUDIO_SYNC"]="1";qi.EnvironmentVariables["FC1307_BACKEND"]="1";qi.EnvironmentVariables["FC1307_IPC_ADDR"]="127.0.0.1:"+ipcPort;
         if(diagnostics)qi.EnvironmentVariables["FC1307TRACE"]="1";qi.EnvironmentVariables["IPOD_USB_CORE"]="1";qi.EnvironmentVariables["IPOD_PMU_EXTON2"]="1";
         if(diagnostics){qi.EnvironmentVariables["PMUTRACE"]="1";qi.EnvironmentVariables["WHEELTRACE"]="1";qi.EnvironmentVariables["IPOD_USB_EP0_CAUSE"]="1";qi.EnvironmentVariables["IPOD_USB_RX_JOURNAL"]="1";qi.EnvironmentVariables["IPOD_I2C_JOURNAL"]="1";}
         qi.EnvironmentVariables["IPOD_FULL_TB_OBSERVER"]="0";
@@ -174,8 +175,29 @@ sealed class Engine : IDisposable {
         }else if(kind==2){}else if(kind==3){byte[] cut=Read(ns,7);int n=I32(cut,3);if(n<0||n>1048576)throw new IOException("剪贴板数据超限");Read(ns,n);}else throw new IOException("未知的显示消息");}
         working.Dispose();
     }catch(Exception ex){if(!closed){Status="显示连接中断："+ex.Message;Log("display_error",Status);Notify();}}}
-    public void Publish(Bitmap bitmap){var copy=(Bitmap)bitmap.Clone();lock(ImageGate){var old=Frame;Frame=copy;Interlocked.Increment(ref FrameSequence);if(old!=null)old.Dispose();}Interlocked.Increment(ref ReceivedUpdates);Notify();}
-    public Bitmap CopyFrame(){if(!Monitor.TryEnter(ImageGate))return null;try{return Frame==null?null:(Bitmap)Frame.Clone();}finally{Monitor.Exit(ImageGate);}}
+    // GDI+ can share pixels even across Bitmap.Clone(Rectangle,...).
+    // The RFB reader locks its working image for the next rectangle while
+    // the UI is still painting. Ensure a separate store for each consumer.
+    static Bitmap IndependentImage(Bitmap input){
+        var result=new Bitmap(input.Width,input.Height,PixelFormat.Format32bppRgb);
+        try{
+            using(var graphics=Graphics.FromImage(result)){
+                graphics.CompositingMode=CompositingMode.SourceCopy;
+                graphics.DrawImageUnscaled(input,0,0);
+            }
+            return result;
+        }catch{result.Dispose();throw;}
+    }
+    public void Publish(Bitmap bitmap){var copy=IndependentImage(bitmap);lock(ImageGate){var old=Frame;Frame=copy;Interlocked.Increment(ref FrameSequence);if(old!=null)old.Dispose();}Interlocked.Increment(ref ReceivedUpdates);Notify();}
+    public Bitmap CopyFrame(){long ignored;return CopyFrame(out ignored);}
+    public Bitmap CopyFrame(out long sequence){
+        sequence=-1;
+        if(!Monitor.TryEnter(ImageGate))return null;
+        try{
+            sequence=Interlocked.Read(ref FrameSequence);
+            return Frame==null?null:IndependentImage(Frame);
+        }finally{Monitor.Exit(ImageGate);}
+    }
     public void BeginDisplayTest(string folder){Status="SYNTHETIC DISPLAY TEST";RunDir=Path.Combine(root,folder);Directory.CreateDirectory(RunDir);events=new StreamWriter(Path.Combine(RunDir,"events.jsonl"),false,new UTF8Encoding(false));}
     public void StartRfbTest(int port){BeginDisplayTest("rfb-display-test");Status="SYNTHETIC RFB TEST";vncPort=port;displayThread=new Thread(ReadDisplay);displayThread.IsBackground=true;displayThread.Start();}
     public void SaveFrame(string path){lock(ImageGate){if(Frame!=null)Frame.Save(path,ImageFormat.Png);}}
@@ -187,15 +209,15 @@ sealed class Engine : IDisposable {
 
 sealed class ClassicForm : Form {
     public bool ConnectOnStart {set{engine.ConnectOnStart=value;}}
-    Engine engine; string root; bool closing; RectangleF body,lcd,wheel,center,holdSwitch,usbButton;
+    Engine engine; string root; volatile bool closing; RectangleF body,lcd,wheel,center,holdSwitch,usbButton;
     float sx=1; PointF downPoint; bool mouseHeld,dragged,longHeld;int pressed; double lastAngle; int rotaryPosition;
     System.Windows.Forms.Timer holdTimer,pollTimer,paintTimer; Queue<Action> inputs=new Queue<Action>(); AutoResetEvent inputSignal=new AutoResetEvent(false);Thread inputThread;bool hKeyDown;
     string notice=""; int dirty=1,lcdScale;long shownSequence=-1,paintCount,presentCount,metricReceived,metricPresented;DateTime metricTime=DateTime.UtcNow;Bitmap chrome,uiFrame;string chromeKey="";int rfbTestPort;bool displayTest,usbTest,persistInit,earlyUsb,postBootUsb,reconnectUsb;public bool StateSamples;HashSet<int> snapshotTimes=new HashSet<int>(); int maxSeconds; DateTime started=DateTime.UtcNow;bool testMode;int testStage;
     public ClassicForm(string path,int seconds,bool selfTest,bool synthetic,bool usbScenario,bool initializeDisk,bool earlyCable,bool postBootCable,bool reconnect,int rfbPort){root=path;maxSeconds=seconds;testMode=selfTest;displayTest=synthetic;usbTest=usbScenario;persistInit=initializeDisk;earlyUsb=earlyCable;postBootUsb=postBootCable;reconnectUsb=reconnect;rfbTestPort=rfbPort;
-        Text="iPod Classic 7";AutoScaleMode=AutoScaleMode.None;ClientSize=new Size(528,820);MinimumSize=new Size(538,859);BackColor=Color.FromArgb(245,245,243);
+        Text="iPod Classic 7 · R141";AutoScaleMode=AutoScaleMode.None;ClientSize=new Size(528,820);MinimumSize=new Size(538,859);BackColor=Color.FromArgb(245,245,243);
         SetStyle(ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.UserPaint,true);
         Icon=SystemIcons.Application;KeyPreview=true;StartPosition=FormStartPosition.CenterScreen;
-        engine=new Engine(root);engine.NativeUsb=!persistInit;engine.PersistentDisk=true;engine.Changed+=()=>Interlocked.Exchange(ref dirty,1);
+        engine=new Engine(root);engine.NativeUsb=!persistInit;engine.PersistentDisk=true;engine.Changed+=RequestPaint;
         inputThread=new Thread(()=>{while(!closing){inputSignal.WaitOne(100);while(true){Action action=null;lock(inputs){if(inputs.Count>0)action=inputs.Dequeue();}if(action==null)break;try{action();}catch(Exception ex){notice=ex.Message;engine.Log("input_error",ex.Message);InvalidateSafe();}}}});inputThread.IsBackground=true;inputThread.Start();
         holdTimer=new System.Windows.Forms.Timer();holdTimer.Interval=420;holdTimer.Tick+=(s,e)=>{holdTimer.Stop();if(mouseHeld&&!dragged&&!engine.Hold&&pressed!=0){longHeld=true;int heldBits=pressed;Queue(()=>{engine.Buttons(heldBits);Thread.Sleep(150);});Invalidate();}};
         pollTimer=new System.Windows.Forms.Timer();pollTimer.Interval=600;pollTimer.Tick+=(s,e)=>{if(engine.Ready)Queue(()=>engine.Poll());if(maxSeconds>0&&((DateTime.UtcNow-started).TotalSeconds>maxSeconds||(testMode&&engine.Status.StartsWith("启动失败"))))Close();if(testMode)SelfTestTick();};pollTimer.Start();
@@ -207,8 +229,30 @@ sealed class ClassicForm : Form {
         Shown+=(s,e)=>{if(displayTest&&rfbTestPort>0){engine.StartRfbTest(rfbTestPort);}else if(displayTest){Directory.CreateDirectory(Path.Combine(root,"display-test"));engine.BeginDisplayTest("display-test");ClientSize=new Size(850,900);using(var pattern=Pattern(0))engine.Publish(pattern);}else Task.Run(()=>engine.Start());};
         FormClosing+=(s,e)=>{if(maxSeconds>0&&engine.Ready){try{SaveView("bounded-final");}catch(Exception ex){engine.Log("capture_error",ex.Message);}}closing=true;inputSignal.Set();holdTimer.Stop();pollTimer.Stop();paintTimer.Stop();engine.Dispose();if(chrome!=null)chrome.Dispose();if(uiFrame!=null)uiFrame.Dispose();};
     }
-    void Queue(Action a){lock(inputs){if(inputs.Count<64)inputs.Enqueue(a);}inputSignal.Set();}
+    void Queue(Action a,bool release=false){
+        // A fast drag can fill the general input queue. Always deliver the
+        // corresponding release and Hold events in the original order.
+        lock(inputs){if(release || inputs.Count<64)inputs.Enqueue(a);}
+        inputSignal.Set();
+    }
     void InvalidateSafe(){Interlocked.Exchange(ref dirty,1);}
+    // Do not quantize every LCD update to a second Windows timer. The RFB
+    // worker posts at most one UI wakeup. WM_PAINT keeps its normal priority
+    // and never blocks the guest, even during resize or window minimization.
+    int paintPosted;
+    void RequestPaint(){
+        Interlocked.Exchange(ref dirty,1);
+        if(closing || !IsHandleCreated || Interlocked.Exchange(ref paintPosted,1)!=0)return;
+        try {
+            BeginInvoke((Action)(()=>{
+                Interlocked.Exchange(ref paintPosted,0);
+                if(!closing && Interlocked.Exchange(ref dirty,0)!=0)Invalidate();
+            }));
+        } catch(InvalidOperationException) {
+            // The handle can disappear during shutdown or a DPI change.
+            Interlocked.Exchange(ref paintPosted,0);
+        }
+    }
     static GraphicsPath Round(RectangleF r,float radius){var p=new GraphicsPath();float d=radius*2;p.AddArc(r.X,r.Y,d,d,180,90);p.AddArc(r.Right-d,r.Y,d,d,270,90);p.AddArc(r.Right-d,r.Bottom-d,d,d,0,90);p.AddArc(r.X,r.Bottom-d,d,d,90,90);p.CloseFigure();return p;}
     static void FillRound(Graphics g,Brush brush,RectangleF r,float radius){using(var p=Round(r,radius))g.FillPath(brush,p);}
     static void TextAt(Graphics g,string text,float size,Color color,RectangleF area,bool bold){using(var f=new Font("Segoe UI",size,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel))using(var b=new SolidBrush(color))using(var sf=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center})g.DrawString(text,f,b,area,sf);}
@@ -221,7 +265,7 @@ sealed class ClassicForm : Form {
         string key=ClientSize.ToString()+engine.Hold+engine.Usb+notice+engine.Status;
         if(chrome==null||key!=chromeKey){var next=new Bitmap(Math.Max(1,ClientSize.Width),Math.Max(1,ClientSize.Height));using(var cg=Graphics.FromImage(next)){cg.Clear(BackColor);DrawChrome(cg);}if(chrome!=null)chrome.Dispose();chrome=next;chromeKey=key;}
         e.Graphics.DrawImageUnscaled(chrome,0,0);
-        long seq=Interlocked.Read(ref engine.FrameSequence);if(seq!=shownSequence){var next=engine.CopyFrame();if(next!=null){if(uiFrame!=null)uiFrame.Dispose();uiFrame=next;shownSequence=seq;presentCount++;}}
+        long seq=Interlocked.Read(ref engine.FrameSequence);if(seq!=shownSequence){var next=engine.CopyFrame(out seq);if(next!=null){if(uiFrame!=null)uiFrame.Dispose();uiFrame=next;shownSequence=seq;presentCount++;}}
         if(uiFrame!=null){var g=e.Graphics;var saved=g.Save();g.SetClip(lcd);g.SmoothingMode=SmoothingMode.None;g.InterpolationMode=InterpolationMode.NearestNeighbor;g.PixelOffsetMode=PixelOffsetMode.Half;g.CompositingMode=CompositingMode.SourceCopy;if(lcdScale==1)g.DrawImageUnscaled(uiFrame,(int)lcd.X,(int)lcd.Y);else g.DrawImage(uiFrame,Rectangle.Round(lcd),0,0,uiFrame.Width,uiFrame.Height,GraphicsUnit.Pixel);g.Restore(saved);}
     }
     void DrawChrome(Graphics g){g.SmoothingMode=SmoothingMode.AntiAlias;ControlPaint.DrawSizeGrip(g,Color.FromArgb(190,190,190),ClientSize.Width-16,ClientSize.Height-16,16,16);
@@ -259,7 +303,7 @@ sealed class ClassicForm : Form {
     int Position(PointF p){double a=Angle(p)+Math.PI/2;if(a<0)a+=Math.PI*2;return ((int)Math.Round(a/(Math.PI*2)*96))%96;}
     int Direction(PointF p){double a=Angle(p)*180/Math.PI;if(a>=-135&&a< -45)return 16;if(a>=-45&&a<45)return 2;if(a>=45&&a<135)return 8;return 4;}
     protected override void OnMouseDown(MouseEventArgs e){base.OnMouseDown(e);LayoutDevice();if(e.Button!=MouseButtons.Left)return;
-        if(holdSwitch.Contains(e.Location)){Queue(()=>engine.SetHold(!engine.Hold));return;}
+        if(holdSwitch.Contains(e.Location)){ToggleHold();return;}
         if(usbButton.Contains(e.Location)){Queue(()=>engine.SetUsb(!engine.Usb));return;}
         if(!engine.Ready||engine.Hold||!InCircle(e.Location,wheel))return;
         Capture=true;mouseHeld=true;dragged=false;longHeld=false;downPoint=e.Location;lastAngle=Angle(e.Location);pressed=InCircle(e.Location,center)?1:Direction(e.Location);
@@ -272,12 +316,65 @@ sealed class ClassicForm : Form {
     }
     protected override void OnMouseUp(MouseEventArgs e){base.OnMouseUp(e);if(!mouseHeld)return;mouseHeld=false;Capture=false;holdTimer.Stop();int bits=pressed;pressed=0;
         bool wasHeld=longHeld,wasDragged=dragged;
-        Queue(()=>{engine.Touch(-1);if(wasHeld)engine.Buttons(0);else if(!wasDragged&&!engine.Hold){engine.Buttons(bits);Thread.Sleep(150);engine.Buttons(0);}});Invalidate();
+        Queue(()=>{engine.Touch(-1);if(wasHeld)engine.Buttons(0);else if(!wasDragged&&!engine.Hold){engine.Buttons(bits);Thread.Sleep(150);engine.Buttons(0);}},true);Invalidate();
     }
     protected override void OnMouseWheel(MouseEventArgs e){base.OnMouseWheel(e);if(!engine.Ready||engine.Hold)return;int baseline=rotaryPosition,delta=e.Delta>0?-6:6;rotaryPosition=(rotaryPosition+delta+96)%96;int p=rotaryPosition;Queue(()=>{engine.Touch(baseline);engine.Touch(p);});}
-    protected override void OnKeyDown(KeyEventArgs e){base.OnKeyDown(e);if(!engine.Ready)return;if(e.KeyCode==Keys.H){if(!hKeyDown){hKeyDown=true;Queue(()=>engine.SetHold(!engine.Hold));}e.Handled=true;return;}if(engine.Hold)return;int bit=e.KeyCode==Keys.Enter?1:e.KeyCode==Keys.Up||e.KeyCode==Keys.M?16:e.KeyCode==Keys.Left?4:e.KeyCode==Keys.Right?2:e.KeyCode==Keys.Space||e.KeyCode==Keys.Down?8:0;if(bit!=0){Queue(()=>{engine.Buttons(bit);Thread.Sleep(150);});e.Handled=true;}}
-    protected override void OnKeyUp(KeyEventArgs e){base.OnKeyUp(e);if(e.KeyCode==Keys.H){hKeyDown=false;return;}if(engine.Ready)Queue(()=>engine.Buttons(0));}
-    void SaveView(string label){string dir=Path.Combine(engine.RunDir,"captures");Directory.CreateDirectory(dir);using(var bmp=new Bitmap(ClientSize.Width,ClientSize.Height)){using(var graphics=Graphics.FromImage(bmp))OnPaint(new PaintEventArgs(graphics,new Rectangle(Point.Empty,ClientSize)));bmp.Save(Path.Combine(dir,label+"-window.png"),ImageFormat.Png);}engine.SaveFrame(Path.Combine(dir,label+"-lcd.png"));}
+    readonly ClassicKeys keys=new ClassicKeys();
+    void ToggleHold() {
+        keys.Clear();
+        Queue(()=>engine.SetHold(!engine.Hold),true);
+    }
+    protected override void OnKeyDown(KeyEventArgs e) {
+        base.OnKeyDown(e);
+        if(!engine.Ready || closing)return;
+        if(e.KeyCode==Keys.H) {
+            if(!hKeyDown){hKeyDown=true;ToggleHold();}
+            e.Handled=true;
+            return;
+        }
+        if(engine.Hold || ClassicKeys.Button(e.KeyCode)==0)return;
+        int bits=keys.Change(e.KeyCode,true);
+        if(bits>=0)Queue(()=>{if(!engine.Hold){engine.Buttons(bits);Thread.Sleep(150);}});
+        e.Handled=true;
+    }
+    protected override void OnKeyUp(KeyEventArgs e) {
+        base.OnKeyUp(e);
+        if(e.KeyCode==Keys.H){hKeyDown=false;e.Handled=true;return;}
+        int bits=keys.Change(e.KeyCode,false);
+        if(bits<0 || !engine.Ready || closing)return;
+        Queue(()=>{if(!engine.Hold)engine.Buttons(bits);},true);
+        e.Handled=true;
+    }
+    void CancelPress(bool keyboard) {
+        bool release=keyboard && keys.Clear();
+        if(keyboard)hKeyDown=false;
+        bool touch=mouseHeld;
+        if(touch) {
+            mouseHeld=false;
+            holdTimer.Stop();
+            release|=longHeld;
+            pressed=0;
+            Capture=false;
+            Invalidate();
+        }
+        if(!closing && engine.Ready && (touch || release)) {
+            Queue(()=>{if(touch)engine.Touch(-1);if(release)engine.Buttons(0);},true);
+        }
+    }
+    protected override void OnDeactivate(EventArgs e) {
+        CancelPress(true);
+        base.OnDeactivate(e);
+    }
+    protected override void OnMouseCaptureChanged(EventArgs e) {
+        if(mouseHeld && !Capture)CancelPress(false);
+        base.OnMouseCaptureChanged(e);
+    }
+
+    void SaveView(string label){string dir=Path.Combine(engine.RunDir,"captures");Directory.CreateDirectory(dir);using(var bmp=new Bitmap(ClientSize.Width,ClientSize.Height)){using(var graphics=Graphics.FromImage(bmp))OnPaint(new PaintEventArgs(graphics,new Rectangle(Point.Empty,ClientSize)));bmp.Save(Path.Combine(dir,label+"-window.png"),ImageFormat.Png);}engine.SaveFrame(Path.Combine(dir,label+"-lcd.png"));
+        try { CaptureWindow.Remember(root,engine.RunDir,label); }
+        catch(IOException ex) {engine.Log("capture_retention_error",ex.Message);}
+        catch(UnauthorizedAccessException ex) {engine.Log("capture_retention_error",ex.Message);}
+    }
     void SelfTestTick(){double t=(DateTime.UtcNow-started).TotalSeconds;if(!engine.Ready)return;
         if(StateSamples)foreach(int at in new[]{20,40,55,85,125,145,175,215,280,315})if(t>at&&snapshotTimes.Add(1000+at))Queue(()=>engine.SampleState(at));
         if(reconnectUsb){
@@ -320,4 +417,97 @@ sealed class ClassicForm : Form {
     static Bitmap Pattern(int index){var bmp=new Bitmap(320,240,PixelFormat.Format32bppRgb);byte[] bytes=new byte[320*240*4];for(int y=0;y<240;y++)for(int x=0;x<320;x++){int p=(y*320+x)*4;bytes[p]=(byte)(x^y);bytes[p+1]=(byte)y;bytes[p+2]=(byte)(x+index);}var data=bmp.LockBits(new Rectangle(0,0,320,240),ImageLockMode.WriteOnly,PixelFormat.Format32bppRgb);Marshal.Copy(bytes,0,data.Scan0,bytes.Length);bmp.UnlockBits(data);return bmp;}
     public void RenderRegression(){Directory.CreateDirectory(Path.Combine(root,"display-test"));using(var pattern=Pattern(0)){engine.Publish(pattern);foreach(var size in new[]{new Size(528,820),new Size(740,920),new Size(1056,1640),new Size(600,900)}){ClientSize=size;LayoutDevice();using(var view=new Bitmap(size.Width,size.Height)){using(var graphics=Graphics.FromImage(view))OnPaint(new PaintEventArgs(graphics,new Rectangle(Point.Empty,size)));int mismatch=0;for(int y=0;y<240;y++)for(int x=0;x<320;x++)for(int dy=0;dy<lcdScale;dy++)for(int dx=0;dx<lcdScale;dx++)if(view.GetPixel((int)lcd.X+x*lcdScale+dx,(int)lcd.Y+y*lcdScale+dy).ToArgb()!=pattern.GetPixel(x,y).ToArgb())mismatch++;view.Save(Path.Combine(root,"display-test","mapping-"+size.Width+"x"+size.Height+".png"));if(mismatch!=0)throw new Exception("Pixel mapping mismatch: "+mismatch);}}}File.WriteAllText(Path.Combine(root,"display-test","pixel-mapping.txt"),"4 sizes, 320x240 source, every pixel and integer replica matched exactly; SYNTHETIC DISPLAY ONLY");}
     [STAThread]static void Main(string[] args){Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);int seconds=0;int rfbPort=0;bool connectOnStart=false,test=false,synthetic=false,render=false,usbScenario=false,initializeDisk=false,earlyCable=false,postBootCable=false,reconnect=false,stateSamples=false;for(int i=0;i<args.Length;i++){if(args[i]=="--connect-usb")connectOnStart=true;if(args[i]=="--max-seconds"&&i+1<args.Length)seconds=int.Parse(args[++i]);if(args[i]=="--self-test")test=true;if(args[i]=="--rfb-test"){rfbPort=int.Parse(args[++i]);if(rfbPort<1||rfbPort>65535)throw new ArgumentException("port");synthetic=true;}if(args[i]=="--reconnect-usb"){reconnect=true;test=true;}if(args[i]=="--state-samples")stateSamples=true;if(args[i]=="--postboot-usb"){postBootCable=true;usbScenario=true;test=true;}if(args[i]=="--persist-init"){initializeDisk=true;test=true;}if(args[i]=="--early-usb"){usbScenario=true;earlyCable=true;test=true;}if(args[i]=="--usb-test"){usbScenario=true;test=true;}if(args[i]=="--display-test")synthetic=true;if(args[i]=="--render-regression"){synthetic=true;render=true;}}string root=Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,".."));using(var form=new ClassicForm(root,seconds,test,synthetic,usbScenario,initializeDisk,earlyCable,postBootCable,reconnect,rfbPort)){form.StateSamples=stateSamples;form.ConnectOnStart=connectOnStart;if(render)form.RenderRegression();else Application.Run(form);}}
+}
+
+// Keep the four newest PNGs written by automatic desktop acceptance runs.
+// Never enumerate personal pictures. Only remove our own indexed file when
+// its location and bytes are unchanged. Normal playback makes no captures.
+static class CaptureWindow {
+    const int Maximum=4;
+
+    static bool Reparse(string path){
+        return (File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0;
+    }
+    static string Identity(string path){
+        using(var sha=System.Security.Cryptography.SHA256.Create())
+        using(var f=File.OpenRead(path))
+            return BitConverter.ToString(sha.ComputeHash(f)).Replace("-","");
+    }
+    static bool Owned(string runs,string relative){
+        if(!System.Text.RegularExpressions.Regex.IsMatch(relative,
+           @"^\d{8}T\d{6}Z-\d{1,10}\\captures\\[A-Za-z0-9_-]{1,96}-(window|lcd)\.png\z"))return false;
+        string full=Path.Combine(runs,relative);
+        if(!File.Exists(full))return false;
+        var dir=Path.GetDirectoryName(full);
+        return !Reparse(Path.GetDirectoryName(dir))&&!Reparse(dir)&&!Reparse(full);
+    }
+    public static void Remember(string root,string run,string label){
+        string runs=Path.GetFullPath(Path.Combine(root,"runs"));
+        if(!string.Equals(Path.GetDirectoryName(Path.GetFullPath(run)),runs,
+           StringComparison.OrdinalIgnoreCase) || Reparse(runs))return;
+        string index=Path.Combine(runs,"classic7-capture-window.txt");
+        if(File.Exists(index)&&Reparse(index))return;
+        var files=new List<string>();
+        using(var stream=new FileStream(index,FileMode.OpenOrCreate,
+                                        FileAccess.ReadWrite,FileShare.None)){
+            if(stream.Length>4096)return;
+            using(var reader=new StreamReader(stream,Encoding.UTF8,true,1024,true)){
+                string line;
+                while((line=reader.ReadLine())!=null){
+                    if(line.Length<66||line[64]!='|')continue;
+                    string rel=line.Substring(65);
+                    if(Owned(runs,rel)&&Identity(Path.Combine(runs,rel))==line.Substring(0,64))
+                        files.Add(line);
+                }
+            }
+            foreach(var suffix in new[]{"-window.png","-lcd.png"}){
+                string rel=Path.Combine(Path.GetFileName(run),"captures",label+suffix);
+                if(!Owned(runs,rel)) continue;
+                files.RemoveAll(x=>string.Equals(x.Substring(65),rel,StringComparison.OrdinalIgnoreCase));
+                files.Add(Identity(Path.Combine(runs,rel))+"|"+rel);
+            }
+            while(files.Count>Maximum){
+                var first=files[0];
+                string rel=first.Substring(65);
+                string path=Path.Combine(runs,rel);
+                if(Owned(runs,rel)&&Identity(path)==first.Substring(0,64))File.Delete(path);
+                files.RemoveAt(0);
+            }
+            stream.Position=0;
+            stream.SetLength(0);
+            using(var w=new StreamWriter(stream,new UTF8Encoding(false),1024,true))
+                foreach(var entry in files)w.WriteLine(entry);
+        }
+    }
+}
+// A hardware press is a change of level. Windows repeats KeyDown while a
+// key is held. Repeating a 150 ms press on every notification can bury the
+// actual release or Hold switch behind seconds of queued button events.
+sealed class ClassicKeys {
+    readonly HashSet<Keys> down=new HashSet<Keys>();
+    int levels;
+    public static int Button(Keys code) {
+        switch(code) {
+        case Keys.Enter: return 1;
+        case Keys.Right: return 2;
+        case Keys.Left: return 4;
+        case Keys.Space: case Keys.Down: return 8;
+        case Keys.M: case Keys.Up: return 16;
+        default: return 0;
+        }
+    }
+    public int Change(Keys code,bool pressed) {
+        if(Button(code)==0 || !(pressed ? down.Add(code) : down.Remove(code)))return -1;
+        int next=0;
+        foreach(Keys key in down)next|=Button(key);
+        if(next==levels)return -1;
+        levels=next;
+        return levels;
+    }
+    public bool Clear() {
+        down.Clear();
+        bool active=levels!=0;
+        levels=0;
+        return active;
+    }
 }
