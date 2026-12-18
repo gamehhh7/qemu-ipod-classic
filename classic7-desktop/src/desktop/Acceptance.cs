@@ -144,7 +144,12 @@ sealed partial class ClassicForm
                     )
                 );
             }
-            if (t > 65 && testStage == 1)
+            if (t > 40 && testStage == 1)
+            {
+                testStage++;
+                SaveSettings();
+            }
+            if (t > 65 && testStage == 2)
             {
                 testStage++;
                 SaveView("persistent-after-select");

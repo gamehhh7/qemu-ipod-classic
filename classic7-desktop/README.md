@@ -1,12 +1,61 @@
-# iPod Classic 7 桌面版 · R143
+# iPod Classic 7 桌面版 · R144
 
-Windows x64 上的 iPod Classic 固件模拟器。当前测试环境使用 S5L8702 机型和 revB 2.0.4 固件。R143 主要优化 USB 文件传输、启动、内存和画面输出。
+Windows 10/11 x64 · S5L8702 · iPod Classic 35.2.0.4（revB）
 
-[本版实测](R143-20261218.md) · [更新记录](CHANGELOG.md) · [编译与迁移](MIGRATION-HANDOFF.md) · [设备实现](docs/DEVICE-NOTES.md)
+| 我想做什么 | 从哪里开始 |
+| --- | --- |
+| 直接运行 | 下载 [Classic7-R144-Windows-x64.zip](https://github.com/gamehhh7/qemu-ipod-classic/releases/download/classic7-r144/Classic7-R144-Windows-x64.zip)，完整解压，放入自己的固件，双击 `iPodClassic7.exe` |
+| 从源码编译 | 下载 [R144 完整源码 ZIP](https://github.com/gamehhh7/qemu-ipod-classic/archive/refs/tags/classic7-r144.zip)，完整解压，双击仓库根目录的 `Build-Classic7.cmd` |
+| 查看详细步骤 | [中文使用指南](standalone/GUIDE.txt) · [更新记录](CHANGELOG.md) · [本版验证](R144-20261219.md) · [发布页](https://github.com/gamehhh7/qemu-ipod-classic/releases/tag/classic7-r144) |
 
-## 本机使用
+## 准备固件
 
-已配置的安装目录中，双击 `bin/iPodClassic7.exe`。R142 的曲库、播放列表和设备身份可以继续使用。升级时保留整个 `userdata`、`backup` 和 `paths.local.json`。不要为已有曲库重新初始化虚拟盘。
+只需下列任意一组。公开包不含 Apple 固件、控制器固件、个人设备身份或曲库。
+
+1. **有个人固件包**。将 `Classic7-2.0.4.c7fw` 放进 `firmware` 文件夹，或拖入首次启动窗口。可离线使用。不要解压它。
+2. **有旧开发版**。启动便携版，选择旧版的 `paths.local.json`。确认原配置中的 `seed` 和 `payload` 仍然存在。向导只读取系统分区和 OSOS，不复制旧盘数据。导入成功后可双击 `导出个人固件.cmd` 生成自己的 .c7fw。
+3. **分开准备**。把自己备份的已解密 OSOS 放入 `firmware`，再点击「下载 Apple IPSW」，或从 [Apple 原始下载地址](https://secure-appldnld.apple.com/iPod/SBML/osx/bundles/061-7299.20091217.Bghyt/iPod_35.2.0.4.ipsw) 保存为 `iPod_35.2.0.4.ipsw` 并放到同一目录。保留 .ipsw 后缀，无需解压。也支持从这份 IPSW 取出的 `Firmware-35.9.0.4`。
+
+**只有 IPSW 无法启动。** Apple 包中的 OSOS 仍然加密。需要已解密的启动文件，或者已包含它的私人 .c7fw。项目不分发该文件或解密密钥。请只使用有权使用的固件。
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| iPod_35.2.0.4.ipsw | 61,118,350 | `7ef835c74b08f0bda3566001496cb764afbe0600cb1afec1145c259bc34ad7d0` |
+| osos.payload.bin | 10,597,872 | `178923a733182575dbdc9b874ff041ef218fc72a5cde76a4640783f5fff15b25` |
+
+可用 `Get-FileHash -Algorithm SHA256 .\firmware\osos.payload.bin` 检查裸文件。也支持带 2,048 字节头的 `osos.fw.decrypted` 或 `osos.fw.recovered.decrypted`，导入时校验去头后的内容。
+
+## 建盘、启动和备份
+
+- 解压到可写目录。第一次启动自动建立 **8 GiB FAT32** 虚拟盘，也可以先双击 `创建虚拟磁盘.cmd`。只操作安装目录中的文件，无需选择物理磁盘或运行格式化命令。
+- 初始数据库约 52 KiB，系统镜像和启动文件另占约 100 MiB。随写入增加空间占用。空盘没有音乐，看到语言选择页后用滚轮选择，按中心键或 Enter 确认。
+- **选完语言后请在主菜单点「保存设置」或按 Ctrl+S**，等窗口底部确认偏好文件。固件会短暂切换到模拟底座模式，无需 Windows USB 驱动。请先暂停播放、解锁 Hold 并断开 USB。新盘直接关窗时可能尚未保存语言。
+- 已有磁盘只做校验，发现不完整配置会停止。要另一块空盘，请解压到新目录。不要删旧盘来排查问题。
+- 安全弹出 USB 并退出程序后，备份整个 `userdata`（包括 SQLite 旁文件、`system` 和虚拟身份）。移动时复制整个便携版目录即可。升级时把旧便携版的整个 `userdata` 放进空白新目录再启动。
+- 以前的开发版使用绝对路径绑定，保留原安装和原盘，参考[开发版迁移说明](MIGRATION-HANDOFF.md)。固件导入与导出都不包含音乐和个人数据。
+
+## 源码一键编译
+
+要求 Windows 10/11 x64 和 .NET Framework 4.8。第一次编译需要网络及约 2 GiB 可用空间。建议解压到简短的英文路径，例如 `D:\C7`。请保留整棵仓库，单独复制 `classic7-desktop` 子目录会缺少 QEMU 源文件。
+
+1. 双击根目录的 `Build-Classic7.cmd`，或双击本目录的 `Build.cmd`。
+2. 脚本按 [dependencies.json](standalone/dependencies.json) 下载并校验 Windows 嵌入式 Python、MinGW64 和 [构建输入包](https://github.com/gamehhh7/qemu-ipod-classic/releases/download/classic7-r144/Classic7-win64-build-inputs-r144.zip)。编译工具缓存在 `%LOCALAPPDATA%\Classic7\build`，无需管理员权限或全局安装。构建输入包包含生成的 C 源码、表、配置头和 FFmpeg 开发文件及动态库。
+3. 从源码编译 1,523 个 QEMU 基础单元、25 个桌面模块和 WinForms 启动器，运行音视频、USB、输入、窗口以及无固件启动检测。
+4. 输出在 `classic7-desktop\dist\Classic7-R144-Windows-x64.zip`。第一次还会生成同名解压目录。再次编译只更新 ZIP，保留已有解压目录。使用最新 ZIP 时请另选空目录。
+
+从本目录运行可选的命令行构建。使用离线模式前，需在同一缓存中成功准备过所有依赖。
+
+```powershell
+$env:CLASSIC7_NO_PAUSE = '1'
+$env:CLASSIC7_BUILD_CACHE = 'D:\Classic7Cache'
+.\Build.cmd --dependencies-only
+$env:CLASSIC7_OFFLINE = '1'
+.\Build.cmd --jobs 4
+```
+
+构建输入和产物说明见 [standalone](standalone/README.md)。使用系统 Python 校验公开源码时，可在本目录运行 `python -B verify_delivery.py --source`。GitHub 自动生成的 Source code ZIP 需要编译。下载页中名称含 build-inputs 的包供构建脚本使用。
+
+## 操作和传歌
 
 | 操作 | 鼠标或键盘 |
 | --- | --- |
@@ -15,15 +64,18 @@ Windows x64 上的 iPod Classic 固件模拟器。当前测试环境使用 S5L87
 | 返回 | MENU、M 或上方向键 |
 | 播放和暂停 | 播放键、空格或下方向键 |
 | 上一首和下一首 | 左右方向键，长按可在支持的界面定位 |
+| 保存设置 | 主菜单下方的「保存设置」或 Ctrl+S |
 | 锁定和解锁 | 顶部 Hold 开关或 H，每次切换一次 |
 | 深睡后唤醒 | 将 Hold 拨到锁定再解锁 |
 | USB | 等固件启动后点击下方的「连接 USB 线缆」。在 Windows 安全弹出该虚拟 iPod 后，点击断开 |
 
-USB 模拟依赖 Windows 端已安装的 USB/IP UDE 驱动和命令行工具。固件先识别线缆，Windows 随后枚举设备和挂载卷。写入期间请保持连接。系统提示格式化时先取消，检查磁盘配置和存储日志。
+普通启动无需安装 USB 驱动。需要 Windows 挂载时，按 [usbip-win2 官方发布页](https://github.com/vadimgrn/usbip-win2/releases) 安装签名的 x64 UDE 驱动和命令行工具，默认路径为 `C:\Program Files\USBip\usbip.exe`。固件先识别线缆，Windows 随后枚举设备和挂载卷。写入期间请保持连接。系统提示格式化时先取消，检查磁盘配置和存储日志。
 
-## 检查安装
+同步音乐请使用能更新 iPod 曲库的工具，仅复制音频文件通常不会更新索引。便携版使用软件 ATA 后端，外部 8051 固件仍属于开发版。视频由固件调用模拟的硬件接口并由 FFmpeg 辅助解码，详见[设备说明](docs/DEVICE-NOTES.md)。
 
-在安装根目录运行 `python -B verify_delivery.py`。只检查已发布文件，不打开曲库、固件或 USB。GitHub 源码检出使用 `python -B verify_delivery.py --source`。公开仓库提供源码、测试和统计，运行所需的固件、磁盘、设备身份和外部构建资源需自行准备。
+## 原开发版
+
+已有旧曲库的用户可以继续双击 `bin/iPodClassic7.exe`。保留 `paths.local.json`、原只读底盘、`userdata` 和 `backup`。使用 `python -B verify_delivery.py` 校验开发环境安装，便携版的校验和列于包内 `SHA256SUMS`。
 
 ## 运行数据
 

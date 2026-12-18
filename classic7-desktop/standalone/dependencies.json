@@ -1,0 +1,215 @@
+{
+  "python": {
+    "url": "https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip",
+    "sha256": "52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964",
+    "size": 12663205
+  },
+  "sdk": {
+    "url": "https://github.com/gamehhh7/qemu-ipod-classic/releases/download/classic7-r144/Classic7-win64-build-inputs-r144.zip",
+    "sha256": "59e64f5b20993aa6df29303503bdb246531a0dc726351c7b29b2d7623bb32c25",
+    "size": 2829348
+  },
+  "msys2": "https://repo.msys2.org/mingw/mingw64/",
+  "packages": [
+    {
+      "file": "mingw-w64-x86_64-binutils-2.47-3-any.pkg.tar.zst",
+      "sha256": "827363748ce3320683319d860ee4fcfcdbb36baf66aac6dab0ec3822be2d4ff7",
+      "size": 6639996
+    },
+    {
+      "file": "mingw-w64-x86_64-brotli-1.2.0-1-any.pkg.tar.zst",
+      "sha256": "f5f2f7e723a08378241d15f0537386950c1a48e2d82bc47bedd632bd61852aba",
+      "size": 455164
+    },
+    {
+      "file": "mingw-w64-x86_64-bzip2-1.0.8-4-any.pkg.tar.zst",
+      "sha256": "123768f30ae14ba654a6feb70f8526146a331bc85f831a91a549ffb3f6cbffc7",
+      "size": 95428
+    },
+    {
+      "file": "mingw-w64-x86_64-crt-14.0.0.r426.g4564ee4b5-1-any.pkg.tar.zst",
+      "sha256": "5513117e204c933ed3b3e17b1bb809667653b72b3ca932d0c048ffc8f01f3801",
+      "size": 4005638
+    },
+    {
+      "file": "mingw-w64-x86_64-dtc-1.8.1-1-any.pkg.tar.zst",
+      "sha256": "8f08b21b7b932b193337d005c8c04732f678dac9e89dcd163eafda167af40d7c",
+      "size": 408787
+    },
+    {
+      "file": "mingw-w64-x86_64-gcc-16.2.0-4-any.pkg.tar.zst",
+      "sha256": "7928a168fe0827e6ba41ea672a9957a5bfa47f732f6922e86cf0f24dd61e5d0c",
+      "size": 48525531
+    },
+    {
+      "file": "mingw-w64-x86_64-gcc-libs-16.2.0-4-any.pkg.tar.zst",
+      "sha256": "6724f747022482af39951ada91806841c6c6469ae8fbcfe704f00d46c561ae81",
+      "size": 2353
+    },
+    {
+      "file": "mingw-w64-x86_64-gettext-runtime-1.0-1-any.pkg.tar.zst",
+      "sha256": "be68d7f260633284b910c588c6d82ee304a81c8817a686d2cd9df83f872c27af",
+      "size": 427276
+    },
+    {
+      "file": "mingw-w64-x86_64-glib2-2.90.0-1-any.pkg.tar.zst",
+      "sha256": "34361784125c950f84bfbd137c6056e0023783238b6659ce24b0d5440655fcdf",
+      "size": 5440909
+    },
+    {
+      "file": "mingw-w64-x86_64-gmp-6.3.0-2-any.pkg.tar.zst",
+      "sha256": "8924433974c4add46cb46ea4f6ef283b5c5139d3f552375115b5580f855015cc",
+      "size": 591674
+    },
+    {
+      "file": "mingw-w64-x86_64-gnutls-3.8.13-3-any.pkg.tar.zst",
+      "sha256": "0d5a373ac558af20dc0a46d249e99f8a3b3d3562ae013e73f00642dc3bd118cf",
+      "size": 2402607
+    },
+    {
+      "file": "mingw-w64-x86_64-headers-14.0.0.r426.g4564ee4b5-1-any.pkg.tar.zst",
+      "sha256": "b6f06085e8f3858cb59ed72d581203c75000592bdaa55af2710be3b1a752a7bb",
+      "size": 6889203
+    },
+    {
+      "file": "mingw-w64-x86_64-isl-0.28-1-any.pkg.tar.zst",
+      "sha256": "03ed191718a89edc46e783deed46b8fd20ec47a09fcdefb37c6c4169b6188b08",
+      "size": 1533140
+    },
+    {
+      "file": "mingw-w64-x86_64-libatomic-16.2.0-4-any.pkg.tar.zst",
+      "sha256": "c71710695b1a49a089e82c4fc4e2247003bfb7ac8ef3327291880eaa59dcebdc",
+      "size": 25642
+    },
+    {
+      "file": "mingw-w64-x86_64-libffi-3.8.0-1-any.pkg.tar.zst",
+      "sha256": "6dad7f3c6c900d3c64a4fe0c2764b405e678b22df3521d2284ffaeff0198b84b",
+      "size": 51683
+    },
+    {
+      "file": "mingw-w64-x86_64-libgcc-16.2.0-4-any.pkg.tar.zst",
+      "sha256": "d615f6a8536ca16b1f049daea1fa440a3b7a405449ec0e93ad6106db43682d54",
+      "size": 77173
+    },
+    {
+      "file": "mingw-w64-x86_64-libgomp-16.2.0-4-any.pkg.tar.zst",
+      "sha256": "b58a5b21e6e2138788229beb7924e6b54541c734d657b2431a745919e9cb0df4",
+      "size": 312423
+    },
+    {
+      "file": "mingw-w64-x86_64-libiconv-1.19-1-any.pkg.tar.zst",
+      "sha256": "21e334d0911f25de75d3e18e0697648bcecfa9658256d600cad0827d719c2f35",
+      "size": 745957
+    },
+    {
+      "file": "mingw-w64-x86_64-libidn2-2.3.8-4-any.pkg.tar.zst",
+      "sha256": "f98a157446f9ac35465022e329cdaf6169b0c9fa19837e9d80aff9d4e5109013",
+      "size": 175756
+    },
+    {
+      "file": "mingw-w64-x86_64-libquadmath-16.2.0-4-any.pkg.tar.zst",
+      "sha256": "70317ed08299f8e40af8354e124db33fcf47840ec8cefbea5d7134c6d136d13e",
+      "size": 179423
+    },
+    {
+      "file": "mingw-w64-x86_64-libstdc++-16.2.0-4-any.pkg.tar.zst",
+      "sha256": "3d4c3faf4c2c5c7a851ff12214ddcbf8c0d6df0964fc1d3ebd8c38f227183034",
+      "size": 797348
+    },
+    {
+      "file": "mingw-w64-x86_64-libsystre-1.0.2-3-any.pkg.tar.zst",
+      "sha256": "ea20a54127fe2a606ef0f2bef62b1abef77710840b661b832a933b4020bfe316",
+      "size": 8655
+    },
+    {
+      "file": "mingw-w64-x86_64-libtasn1-4.21.0-1-any.pkg.tar.zst",
+      "sha256": "9f7aa213d14135e5856cc7a1254d871cbed60dee00b40db87a6ca7a4e733d2b2",
+      "size": 203869
+    },
+    {
+      "file": "mingw-w64-x86_64-libtre-0.9.0-2-any.pkg.tar.zst",
+      "sha256": "c4051508d063258e1e02dd29615edb7d73c5c5f582ae42795fdd92e7ddce506b",
+      "size": 83058
+    },
+    {
+      "file": "mingw-w64-x86_64-libunistring-1.4.2-1-any.pkg.tar.zst",
+      "sha256": "c940cf52fb2b579baa596d3c1d911f7544cbf90f8bd19c260377aa115c65b059",
+      "size": 869794
+    },
+    {
+      "file": "mingw-w64-x86_64-libwinpthread-14.0.0.r426.g4564ee4b5-1-any.pkg.tar.zst",
+      "sha256": "543017ce2731292b215bf1d36fd70a86d8a8d5ed0afba9d3db9fff89804cda71",
+      "size": 31704
+    },
+    {
+      "file": "mingw-w64-x86_64-mpc-1.4.1-1-any.pkg.tar.zst",
+      "sha256": "ce024a90d59c8a591d2c88ef94a386c6367750bf9edc6a944e80815ec5d93344",
+      "size": 140728
+    },
+    {
+      "file": "mingw-w64-x86_64-mpfr-4.2.2-3-any.pkg.tar.zst",
+      "sha256": "9ecbc05f1f855bc656a8f111d367f61fbd90dbbfcf469ba74d6d5dd1ec07a542",
+      "size": 554568
+    },
+    {
+      "file": "mingw-w64-x86_64-ncurses-6.6-4-any.pkg.tar.zst",
+      "sha256": "7bf5159441d00262085d2619f6c26877ea7595d4dafc6840637c6c5fccda5cf5",
+      "size": 1608838
+    },
+    {
+      "file": "mingw-w64-x86_64-nettle-4.0-1-any.pkg.tar.zst",
+      "sha256": "505773abfb4f3af514012e2926c11db6365299c7eda141d958a065740740dc86",
+      "size": 577414
+    },
+    {
+      "file": "mingw-w64-x86_64-openssl-3.6.5-1-any.pkg.tar.zst",
+      "sha256": "389d1af21e99223d9e2cd32d4c073131b276da85be7636bd8d23571f6938864f",
+      "size": 8301542
+    },
+    {
+      "file": "mingw-w64-x86_64-p11-kit-0.26.5-1-any.pkg.tar.zst",
+      "sha256": "171b877586efd64888648007a56c3a263eb2d4abc82594c90d30b1b7e4b9f5eb",
+      "size": 650805
+    },
+    {
+      "file": "mingw-w64-x86_64-pcre2-10.49-1-any.pkg.tar.zst",
+      "sha256": "0abc5313085a0f9b4a77a1580d92b09761371cb3a1f31d01051a94a289fb9413",
+      "size": 1446280
+    },
+    {
+      "file": "mingw-w64-x86_64-pixman-0.46.4-3-any.pkg.tar.zst",
+      "sha256": "435715dd1ca4c55873cf3c38d644615196bc2d238e3366f8ff81cc0811260eb2",
+      "size": 358460
+    },
+    {
+      "file": "mingw-w64-x86_64-SDL2-2.32.10-1-any.pkg.tar.zst",
+      "sha256": "5991afbcfeb2f8b838ab80b2270d713a727199ca392715677a7c1931a0d9ecef",
+      "size": 1549601
+    },
+    {
+      "file": "mingw-w64-x86_64-winpthreads-14.0.0.r426.g4564ee4b5-1-any.pkg.tar.zst",
+      "sha256": "f8e8cea030192fedc17a41167a868c4de909ebf01ea9730d8d1133641b208785",
+      "size": 45673
+    },
+    {
+      "file": "mingw-w64-x86_64-xz-5.8.4-1-any.pkg.tar.zst",
+      "sha256": "2de0f26da60b7ff7aa192a226330d7de6b1099cb9b9f9de4145affb80146bbc8",
+      "size": 433655
+    },
+    {
+      "file": "mingw-w64-x86_64-zlib-1.3.2-2-any.pkg.tar.zst",
+      "sha256": "9e75842a070ba648e986e12424e1c92c9d7d77200e85f6a34eeb600819f2e694",
+      "size": 112476
+    },
+    {
+      "file": "mingw-w64-x86_64-zstd-1.5.7-2-any.pkg.tar.zst",
+      "sha256": "1add6705b344664f6aca108c85f79ab5bdd9e1162662bb06a4cf40a34f6e0907",
+      "size": 669879
+    },
+    {
+      "file": "mingw-w64-x86_64-windows-default-manifest-20260815-1-any.pkg.tar.zst",
+      "sha256": "d2dd9a4f3a3362bc85ca273dff2b0f9868cfba7ba60151499b5935a049f00d74",
+      "size": 2652
+    }
+  ]
+}

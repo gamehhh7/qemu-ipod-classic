@@ -28,3 +28,11 @@
 *.zip
 *.log
 *.jsonl
+
+# Portable output and private inputs
+/dist/
+/firmware/
+*.c7fw
+*.ipsw
+*.decrypted
+/startup-error.txt

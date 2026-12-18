@@ -1,0 +1,15 @@
+﻿iPod Classic 7 · 35.2.0.4 固件
+
+推荐方式
+把自己的 Classic7-2.0.4.c7fw 放到这个目录，回到上一级双击 iPodClassic7.exe。
+也可以直接在启动窗口选择旧版模拟器的 paths.local.json。原配置指向的两个文件必须还在。
+
+分开提供文件
+将已解密的 osos.payload.bin 和 iPod_35.2.0.4.ipsw 放在一起。
+已有 OSOS 时，可以在启动窗口点击「下载 Apple IPSW」。程序会验证文件的 SHA-256。
+Apple 官方下载
+https://secure-appldnld.apple.com/iPod/SBML/osx/bundles/061-7299.20091217.Bghyt/iPod_35.2.0.4.ipsw
+
+IPSW 中的 OSOS 仍然加密，只有 IPSW 无法启动。不要把 .ipsw 直接改名成 .c7fw。
+首次启动会自动创建 8 GiB 虚拟盘。已有 userdata 时会验证原盘，不会重新格式化。
+完整操作、校验值与备份步骤见上一级「使用指南.txt」。

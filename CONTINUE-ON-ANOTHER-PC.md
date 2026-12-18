@@ -1,5 +1,9 @@
-# Continue Windows Classic7 work on another PC
+# Moving Classic 7 Desktop to a new Windows PC
 
-Use the [R143 build and migration guide](classic7-desktop/MIGRATION-HANDOFF.md), [changelog](classic7-desktop/CHANGELOG.md) and [test results](classic7-desktop/R143-20261218.md). Verify a checkout from the `classic7-desktop` directory with `python -B verify_delivery.py --source`.
+For a new install, get the [R144 portable ZIP](https://github.com/gamehhh7/qemu-ipod-classic/releases/download/classic7-r144/Classic7-R144-Windows-x64.zip) and extract the full directory. Copy your private .c7fw file into `firmware` and launch `iPodClassic7.exe`. The optional USB/IP driver is installed separately. See the [desktop guide](classic7-desktop/README.md) and [release notes](classic7-desktop/R144-20261219.md).
 
-This branch supplies source, tests and documentation. Bring your own compatible firmware, base image and build dependencies. Safely eject and disconnect the virtual iPod before stopping the emulator. Back up the complete `userdata` directory with its sidecar files and device identity. Keep the base image at the same absolute path. Test on a separate copy and use one writer per virtual disk.
+To move an existing portable library, safely eject and disconnect the virtual iPod, close the application and move the entire folder. To upgrade, copy the complete `userdata` into an untouched new extraction before running it. Keep the system image, identity and all SQLite sidecars together. Use a single writer.
+
+For the development installation with the external FC1307 firmware, preserve the original `userdata`, `backup`, `paths.local.json` and base disk. Keep the base image at its original absolute path. Follow the [development migration guide](classic7-desktop/MIGRATION-HANDOFF.md). Importing a development configuration into a fresh portable install extracts firmware only. It does not migrate the library.
+
+To compile on another PC, use the full [source ZIP](https://github.com/gamehhh7/qemu-ipod-classic/archive/refs/tags/classic7-r144.zip) and double-click `Build-Classic7.cmd`. The output will appear under `classic7-desktop\dist`.

@@ -75,12 +75,20 @@ class Snapshot:
         return b"".join(chunks)
 
 
-def inspect(folder, seed, verify):
+def inspect(folder, seed, verify, *, only=None):
     cfg = json.loads((folder / "windows-disk.json").read_text(encoding="utf-8-sig"))
-    if (
-        cfg["overlay_file"] != "windows-8g.sqlite3"
-        or Path(cfg["original_seed"]).resolve() != seed.resolve()
-    ):
+    expected = Path(cfg["original_seed"])
+    if "portable_seed_sha256" in cfg:
+        expected = folder / expected
+        if expected.resolve() != (folder / "system/seed.img").resolve():
+            raise ValueError("Unexpected portable seed path")
+        digest = hashlib.sha256()
+        with expected.open("rb") as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(block)
+        if digest.hexdigest() != cfg["portable_seed_sha256"]:
+            raise ValueError("Portable image content mismatch")
+    if cfg["overlay_file"] != "windows-8g.sqlite3" or expected.resolve() != seed.resolve():
         raise ValueError("Unexpected disk or seed identity")
     overlay = (folder / cfg["overlay_file"]).resolve(strict=True)
     if overlay.parent != folder.resolve() or not seed.is_file():
@@ -91,10 +99,10 @@ def inspect(folder, seed, verify):
     ):
         db.execute("PRAGMA query_only=ON")
         db.execute("BEGIN")
-        return volume(Snapshot(db, base, cfg), verify)
+        return volume(Snapshot(db, base, cfg), verify, only=only)
 
 
-def volume(snap, verify):
+def volume(snap, verify, *, only=None):
     read = snap.read
     m = read(0, 1)
     start, total_mbr = struct.unpack_from("<II", m, 470)
@@ -214,6 +222,10 @@ def volume(snap, verify):
                 c1 = (struct.unpack_from("<H", e, 20)[0] << 16) | struct.unpack_from("<H", e, 26)[0]
                 size = struct.unpack_from("<I", e, 28)[0]
                 target = path + "/" + name if path else name
+                if only is not None:
+                    prefix = target.casefold()
+                    if only.casefold() != prefix and not only.casefold().startswith(prefix + "/"):
+                        continue
                 if e[11] & 16:
                     walk(c1, target, depth + 1)
                 else:

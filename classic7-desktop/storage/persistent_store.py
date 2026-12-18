@@ -13,11 +13,7 @@ import sys
 from collections.abc import MutableMapping
 from pathlib import Path
 
-from project_paths import use_bridge
 from wal_checkpoint import Checkpointer
-
-use_bridge()
-from qemu_fc1307_backend import FileBackedStore  # noqa: E402
 
 SECTOR = 512
 ZERO = bytes(SECTOR)
@@ -112,7 +108,9 @@ class SectorMap(MutableMapping):
         return (x[0] for x in self.db.execute("SELECT lba FROM sectors ORDER BY lba"))
 
 
-class PersistentStore(FileBackedStore):
+class PersistentStore:
+    """File-backed sector API shared by both storage controllers."""
+
     def __init__(
         self, image_path, sector_size=SECTOR, overlay=None, *, initialize=False, geometry=None
     ):
@@ -124,7 +122,15 @@ class PersistentStore(FileBackedStore):
         try:
             if sector_size != SECTOR:
                 raise ValueError("only 512-byte virtual sectors supported")
-            super().__init__(image_path, sector_size)
+            self.sector_size = SECTOR
+            self.image_path = os.path.abspath(image_path)
+            self._file = open(self.image_path, "rb")
+            self.image_size = os.fstat(self._file.fileno()).st_size
+            if not self.image_size or self.image_size % SECTOR:
+                raise ValueError("empty or unaligned disk image")
+            self.image_sectors = self.image_size // SECTOR
+            self.image_sha256 = None
+            self._stats = dict(base_reads=0, cow_reads=0, cow_writes=0, sparse_zero_reads=0)
             self.base_image_sectors = self.image_sectors
             config = geometry or os.environ.get("CLASSIC7_VIRTUAL_DISK_JSON")
             if config:
@@ -147,6 +153,15 @@ class PersistentStore(FileBackedStore):
             or not 0 < start < self.base_image_sectors <= size <= 0x0FFFFFFF
         ):
             raise ValueError("invalid dedicated virtual disk geometry")
+        if "portable_seed_sha256" in media:
+            # A portable disk follows the exact contents of its immutable base,
+            # never a drive letter. Legacy overlays remain bound to their paths.
+            hasher = hashlib.sha256()
+            for block in iter(lambda: self._file.read(1024 * 1024), b""):
+                hasher.update(block)
+            self.image_sha256 = hasher.hexdigest()
+            if self.image_sha256 != media["portable_seed_sha256"]:
+                raise ValueError("portable disk base has changed")
         self.image_sectors = size
         self.virtual_media = media
 
@@ -157,7 +172,9 @@ class PersistentStore(FileBackedStore):
         tail = self._file.read(SECTOR)
         identity = {
             "format": 1,
-            "path": os.path.normcase(self.image_path),
+            "path": ("sha256:" + self.image_sha256)
+            if self.image_sha256
+            else os.path.normcase(self.image_path),
             "size": self.image_size,
             "sector": SECTOR,
             "head_tail_sha256": hashlib.sha256(head + tail).hexdigest(),
@@ -274,17 +291,39 @@ class PersistentStore(FileBackedStore):
             raise KeyError(lba)
         return self._read_sector(lba)
 
+    def __setitem__(self, lba, sector):
+        if not isinstance(sector, (bytes, bytearray)):
+            raise ValueError("expected a sector of bytes")
+        self._cow[lba] = sector
+        self._stats["cow_writes"] += 1
+
+    def __contains__(self, lba):
+        return type(lba) is int and 0 <= lba < self.image_sectors
+
+    def __iter__(self):
+        return iter(range(self.image_sectors))
+
+    def keys(self):
+        return range(self.image_sectors)
+
+    def items(self):
+        return ((lba, self[lba]) for lba in self)
+
     def __len__(self):
         return self.image_sectors
 
     def to_dict(self):
-        info = super().to_dict()
-        info.update(
+        return dict(
+            image_path=self.image_path,
+            image_size=self.image_size,
+            image_sectors=self.image_sectors,
+            image_sha256=self.image_sha256,
+            cow_sectors=len(self._cow),
+            stats=dict(self._stats),
             overlay=self.overlay,
             persistent=True,
             note="Read-only base, persistent SQLite WAL FULL overlay",
         )
-        return info
 
     def close(self):
         if self.closed:

@@ -1,4 +1,6 @@
-# 构建与迁移 · R143
+# 开发版构建与迁移 · R143 兼容环境
+
+本页只用于保留外部 FC1307 8051 运行环境及旧版曲库。R144 便携版请直接阅读[下载、编译与首次启动](README.md)和[使用指南](standalone/GUIDE.txt)，无需按本页配置绝对路径。
 
 在仓库的 `classic7-desktop` 目录中执行下述命令。本机已安装版本可以从 [入口与操作](README.md) 直接启动。
 
@@ -29,7 +31,7 @@
 在 PowerShell 中执行。将示例目录改为本次单独的输出位置。构建目录必须是新路径，不能位于当前源码或基础 QEMU 工程内。
 
 ```powershell
-$work = 'K:\CodexResources\2026-12-18\classic7-rebuild'
+$work = 'D:\Classic7Build\development'
 New-Item -ItemType Directory -Path "$work\tmp" -Force
 python -B verify_delivery.py --source
 python -B run_tests.py --host-only --temp "$work\tmp"

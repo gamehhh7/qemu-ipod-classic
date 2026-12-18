@@ -1,0 +1,97 @@
+﻿iPod Classic 7 桌面模拟器  |  R144  |  Windows x64
+================================================
+
+快速开始
+
+1. 将 Classic7-R144-Windows-x64.zip 完整解压到可写的本地目录，例如 D:\Classic7。
+   不要在压缩包里直接运行。需要 Windows 10/11 x64 和 .NET Framework 4.8。
+2. 将自己的 Classic7-2.0.4.c7fw 放入 firmware 文件夹。已有这一个文件就可离线运行。
+3. 双击 iPodClassic7.exe。首次启动会校验固件、生成虚拟设备身份和 8 GiB 空白 FAT32 盘。
+   出现语言选择页时，转动滚轮选择语言，按中心键或 Enter。首次使用的曲库是空的。
+4. 进入主菜单后点「保存设置」或按 Ctrl+S，等底部显示已确认偏好文件。
+   这会短暂进入模拟底座模式，可能中断播放。请在音乐暂停、USB 断开且 Hold 解锁时使用。
+   首次选完语言直接关窗，固件可能还未保存，下次会再次询问。这个操作不需要 USB 驱动。
+5. 每次都从这个目录启动。关闭窗口后等模拟器完全退出，再移动、备份或更新。
+
+一、在哪里取得固件
+
+本版只支持 iPod Classic 7 对应的 35.2.0.4（revB）。公开下载包不含 Apple 固件和个人文件。
+只使用你有权使用的固件。以下方案任选一种。
+
+A. 已有本模拟器的固件包
+   把 .c7fw 放入 firmware，或拖到首次启动窗口。不要解压它。一个目录里只留一个包。
+   在已能启动的便携版中双击「导出个人固件.cmd」，即可在 firmware 生成一个 .c7fw。
+   它只保存系统分区与 OSOS，不含曲目、序列号、曲库数据库或播放记录。请妥善保管，勿公开上传。
+
+B. 电脑上已有使用 paths.local.json 的开发版
+   在新便携版首次启动窗口按「选择固件…」，选旧版根目录的 paths.local.json。
+   旧配置中的 seed 和 payload 必须仍然可读。系统只从 seed 读取固件分区，原盘保持不变。
+   这一步只导入固件。旧版的 Windows 磁盘使用另一种绑定方式，请保留旧安装和曲库。
+   导入并正常退出后可按 A 导出，方便以后在另一台电脑离线使用。
+
+C. 手动准备两个文件
+   1) 从自己的备份取得已解密的 2.0.4 OSOS，放进 firmware。裸文件取名 osos.payload.bin，
+      长度为 10,597,872 字节。也接受带 2,048 字节头的 osos.fw.decrypted 或
+      osos.fw.recovered.decrypted。程序会验证有效载荷。支持的裸 OSOS 的 SHA-256 为
+      178923a733182575dbdc9b874ff041ef218fc72a5cde76a4640783f5fff15b25
+   2) 在启动窗口点击「下载 Apple IPSW」，约 58 MiB。程序只在点击后联网。
+      也可用浏览器打开以下 Apple 原始地址，保存到 firmware，保留文件名 iPod_35.2.0.4.ipsw
+      https://secure-appldnld.apple.com/iPod/SBML/osx/bundles/061-7299.20091217.Bghyt/iPod_35.2.0.4.ipsw
+      文件长度为 61,118,350 字节，SHA-256 为
+      7ef835c74b08f0bda3566001496cb764afbe0600cb1afec1145c259bc34ad7d0
+      如果浏览器给文件加了 .zip，只去掉额外的 .zip 后缀。无需解压 IPSW。
+      已有此 IPSW 解出的 Firmware-35.9.0.4 时也可直接放入，替代 IPSW。
+   3) 单击「重新检查并继续」或重开程序。
+   Apple 公开 IPSW 内的 OSOS 仍然加密，本版无法只靠 IPSW 启动。没有已解密 OSOS 时，
+   请使用方案 A 或 B。项目不提供 Apple 的解密文件或密钥。不要把 IPSW 重命名成 .c7fw。
+
+二、制作、移动和备份虚拟磁盘
+
+自动创建    第一次启动会在程序旁的 userdata 中建盘，过程无需管理员权限，不操作物理硬盘。
+手动创建    先按上面放入固件，关闭模拟器，双击「创建虚拟磁盘.cmd」。
+            也可以在程序目录的 PowerShell 运行 .\iPodClassic7.exe --create-disk
+            已存在的有效磁盘只会通过检查，不会清空。遇到不完整的磁盘，程序会停止。
+容量        FAT32 数据区为 8 GiB。初始数据库约 52 KiB，系统分区和启动文件另占约 100 MiB。
+            数据按写入增长，SQLite 和日志也会占用空间。传歌前请检查宿主盘剩余空间。
+数据        userdata\windows-8g.sqlite3 保存磁盘改动。windows-disk.json 记录几何参数。
+            system 保存系统底盘和 OSOS，device-identity.json 保存本机生成的虚拟身份。
+备份        在 Windows 弹出虚拟设备并断开 USB，正常退出后，复制整个 userdata 及所有旁文件。
+            恢复时用空白的新解压目录，在首次启动之前放回整个同版 userdata。不要混合两个盘。
+搬家        正常退出后整目录移动即可，允许更换盘符。不要在运行中复制数据库或只搬 SQLite 主文件。
+新建空盘    建议再解压到另一个空目录并放入 .c7fw。请先完整备份，不要删除旧盘来排错。
+更新        解压到新目录，完全退出原便携版，然后复制整个便携版 userdata。不要覆盖正在用的库。
+            直接复制 R143 开发版的 userdata 与本版不兼容。开发版可继续从原入口使用原库。
+
+三、使用和传歌
+
+滚动        在圆环上拖动，或用鼠标滚轮
+确认        点中心按钮或按 Enter
+返回        点 MENU，或按 M、上方向键
+播放暂停    点播放键，或按空格、下方向键
+切歌        左右方向键，长按可在支持的界面定位
+保存设置    在主菜单暂停播放，点击下方「保存设置」或按 Ctrl+S
+锁定唤醒    顶部 Hold 或 H。深睡后先锁定再解锁
+
+只启动和听歌无需安装 Python、MinGW 或 USB/IP。便携版使用软件 ATA 兼容后端，
+保留原有扇区读写与虚拟盘逻辑，不含 FC1307 的 8051 芯片固件。H.264 由 FFmpeg 辅助解码。
+
+如需让 Windows 识别模拟器为 USB iPod，请按 usbip-win2 官方说明安装匹配的 x64 UDE 驱动和命令行工具。
+https://github.com/vadimgrn/usbip-win2/releases
+默认位置为 C:\Program Files\USBip\usbip.exe。请勿使用只提供导出功能的工具代替客户端。
+进入 iPod 菜单后点击「连接 USB 线缆」，等待 Windows 枚举并挂载，再用兼容 iPod 的同步工具添加媒体。
+单独复制音乐文件通常不会更新 iPod 曲库索引。同步程序若要求抹掉、恢复或格式化，请取消并先检查配置。
+写入结束后，先在 Windows 中安全弹出虚拟 iPod，再从模拟器断开 USB。传输中请勿强制退出。
+
+四、常见问题
+
+提示缺少 OSOS       只有 IPSW 无法启动，请回到第一节核对固件类型。
+下载失败            从 Apple 地址手动保存，核对文件名和校验值。坏的同名下载不会被自动覆盖。
+已有磁盘无法打开    检查有无第二个实例、磁盘写入权限、剩余空间及所有 userdata 文件，先备份再操作。
+闪退或黑屏          完整解压，检查安全软件隔离记录，查看 startup-error.txt 和 runs 中最近一次
+                    的 events.jsonl、backend.log、qemu.log。不要从不明网站单独下载 DLL。
+重新编译            下载完整源码 ZIP，解压后双击根目录的 Build-Classic7.cmd。
+                    源码入口、依赖清单及可选离线缓存见 classic7-desktop/README.md。
+
+项目与发布页
+https://github.com/gamehhh7/qemu-ipod-classic/tree/classic7-desktop
+https://github.com/gamehhh7/qemu-ipod-classic/releases/tag/classic7-r144

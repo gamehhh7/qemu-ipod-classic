@@ -88,7 +88,7 @@ def format_fat32(store, mbr, entry, start512, total):
     return fat, clusters
 
 
-def create(root, seed):
+def create(root, seed, *, portable_hash=None):
     folder = root / "userdata"
     folder.mkdir(parents=True, exist_ok=True)
     config = folder / "windows-disk.json"
@@ -127,6 +127,10 @@ def create(root, seed):
         original_userdata_preserved=True,
         USB_mapping="unchanged guest firmware",
     )
+
+    if portable_hash is not None:
+        media["portable_seed_sha256"] = portable_hash
+        media["original_seed"] = seed.relative_to(folder).as_posix()
 
     # Keep incomplete geometry and SQLite files away from the live launcher.
     # Windows rename refuses to overwrite existing destinations. Publish the

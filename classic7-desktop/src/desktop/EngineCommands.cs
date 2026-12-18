@@ -13,6 +13,9 @@ sealed partial class Engine
         payload,
         dlls,
         bios;
+#if CLASSIC7_PORTABLE
+    static string Python { get { return PortableProgram.Python; } }
+#else
     static readonly string Python =
         Environment.GetEnvironmentVariable("CLASSIC7_PYTHON")
         ?? Path.Combine(
@@ -22,6 +25,8 @@ sealed partial class Engine
             "Python311",
             "python.exe"
         );
+
+#endif
 
     string Configured(Dictionary<string, string> config, string key)
     {
@@ -35,6 +40,13 @@ sealed partial class Engine
 
     void ReadPaths()
     {
+#if CLASSIC7_PORTABLE
+        runtime = Path.Combine(root, "runtime");
+        seed = Path.Combine(root, "userdata", "system", "seed.img");
+        payload = Path.Combine(root, "userdata", "system", "osos.payload.bin");
+        dlls = Path.Combine(root, "engine");
+        bios = Path.Combine(runtime, "pc-bios");
+#else
         var path = Path.Combine(root, "paths.local.json");
         var config = File.Exists(path)
             ? new JavaScriptSerializer().Deserialize<Dictionary<string, string>>(
@@ -46,6 +58,7 @@ sealed partial class Engine
         payload = Configured(config, "payload");
         dlls = Path.Combine(Configured(config, "mingw"), "bin");
         bios = Path.Combine(Configured(config, "qemu_source"), "pc-bios");
+#endif
         foreach (string dir in new[] { runtime, dlls, bios })
             if (!Directory.Exists(dir))
                 throw new DirectoryNotFoundException(dir);
@@ -89,22 +102,34 @@ sealed partial class Engine
 
     ProcessStartInfo StorageCommand()
     {
+#if CLASSIC7_PORTABLE
+        string script = Path.Combine(root, "storage", "ata.py");
+        string profile = "";
+#else
         string script = Path.Combine(root, "storage", "backend_persistent.py");
+        string profile = " --firmware-profile stock15";
+#endif
         var backendInfo = Info(
             Python,
-            "-u -B "
+            "-X utf8 -u -B "
                 + Quote(script)
                 + " --tcp 127.0.0.1:"
                 + ipcPort
                 + " --image "
                 + Quote(seed)
-                + " --firmware-profile stock15"
+                + profile
         );
         var env = backendInfo.EnvironmentVariables;
         env["HIGH_LBA_IPC_LOG"] = Path.Combine(RunDir, "guest-ipc.jsonl");
         string data = Path.Combine(root, "userdata");
         string config = Path.Combine(data, "windows-disk.json");
+#if CLASSIC7_PORTABLE
+        string overlay = null;
+        if (!File.Exists(config))
+            throw new IOException("缺少便携版磁盘配置，已停止以保护现有曲库。");
+#else
         string overlay = Environment.GetEnvironmentVariable("CLASSIC7_OVERLAY");
+#endif
         if (File.Exists(config))
         {
             var media = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(
@@ -172,13 +197,21 @@ sealed partial class Engine
         string timing = deterministic
             ? " -icount shift=" + icountShift + ",align=off,sleep=on"
             : "";
+        // QEMU opens these arguments through a narrow Windows CRT path.
+        // ProcessStartInfo sets the working directory via Unicode Win32 APIs.
+#if CLASSIC7_PORTABLE
+        const string biosArgument = "pc-bios";
+        const string payloadArgument = "../userdata/system/osos.payload.bin";
+#else
+        string biosArgument = bios, payloadArgument = payload;
+#endif
         string args =
             "-L "
-            + Quote(bios)
+            + Quote(biosArgument)
             + " -M "
             + machine
             + " -kernel "
-            + Quote(payload)
+            + Quote(payloadArgument)
             +
             // This Windows build commits the entire TCG buffer at startup.
             // Keep room above the observed boot, playback and USB code footprint.

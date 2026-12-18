@@ -34,6 +34,7 @@ def run_tests(temp=None, host_only=False):
             )
 
         run(ROOT / "tests/test_delivery.py")
+        run(ROOT / "standalone/test_portable.py")
         for folder in (HOST, HOST / "frontend"):
             run("-m", "unittest", "discover", "-s", folder)
         if not host_only:

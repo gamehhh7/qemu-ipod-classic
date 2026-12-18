@@ -1,4 +1,4 @@
-"""Verify the R143 release file set without opening firmware, user data or USB."""
+"""Verify the R144 source and development installation without opening firmware, user data or USB."""
 
 import argparse
 import hashlib
@@ -7,13 +7,15 @@ import stat
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-SOURCE_TREES = ("src", "storage", "host", "tests", "tools", "build", "docs")
+SOURCE_TREES = ("src", "storage", "host", "tests", "tools", "build", "docs", "standalone")
 SOURCE_FILES = (
     ".clang-format",
     ".csharpierrc.json",
     ".gitignore",
     ".gitattributes",
     "README.md",
+    "Build.cmd",
+    "R144-20261219.md",
     "CHANGELOG.md",
     "R141-20261212.md",
     "R142-20261213.md",
@@ -119,5 +121,5 @@ if __name__ == "__main__":
     try:
         count = verify(ROOT, args.source)
     except (OSError, ValueError) as exc:
-        parser.exit(1, f"R143 verification failed: {exc}\n")
-    print(f"R143 {'source' if args.source else 'installation'} verified, {count} files")
+        parser.exit(1, f"R144 verification failed: {exc}\n")
+    print(f"R144 {'source' if args.source else 'installation'} verified, {count} files")

@@ -49,7 +49,7 @@ sealed partial class Engine
     {
         var info = Info(
             Python,
-            "-u -B "
+            "-X utf8 -u -B "
                 + Quote(Path.Combine(root, "host", "desktop_host.py"))
                 + " "
                 + Quote(RunDir)
@@ -57,6 +57,7 @@ sealed partial class Engine
                 + nativePort
         );
         info.RedirectStandardInput = true;
+        info.EnvironmentVariables["CLASSIC7_DOCK_SEED"] = seed;
         lock (lifetime)
         {
             if (closed)
@@ -75,6 +76,7 @@ sealed partial class Engine
                 line =>
                 {
                     Log("host_stdout", line);
+                    OnDockReply(line);
                     if (line.StartsWith("USB: "))
                     {
                         Status = line.Substring(5);

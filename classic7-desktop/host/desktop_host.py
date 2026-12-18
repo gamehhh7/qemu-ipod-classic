@@ -52,6 +52,22 @@ def main():
                 folder.mkdir(exist_ok=False)
                 if os.environ.get("CLASSIC7_USB_TIMING") == "1":
                     os.environ["CLASSIC7_USB_TIMING_FILE"] = str(folder / "NATIVE-TIMING.jsonl")
+                if cmd.get("save_preferences") is True:
+                    from preference_dock import configure
+
+                    producer = Producer(folder, port=port, trigger_timeout=5, local_dock=configure)
+                    producer.trace = HostTrace(run / "qemu.log")
+                    producer.cable_connected({"readback": True, "origin": "local settings dock"})
+                    try:
+                        producer.run()
+                        ok = (
+                            producer.result.get("status")
+                            == "qualified_modeled_reset_input_observed"
+                        )
+                    finally:
+                        stop()
+                    print("C7_DOCK_OK" if ok else "C7_DOCK_FAILED", flush=True)
+                    continue
                 producer = Producer(folder, port=port, trigger_timeout=90)
                 producer.trace = HostTrace(run / "qemu.log")
                 attachment = WindowsSession(folder, producer.stop_event)

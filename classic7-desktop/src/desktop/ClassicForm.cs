@@ -55,7 +55,11 @@ sealed partial class ClassicForm : Form
     {
         root = path;
         options = settings;
-        Text = "iPod Classic 7 · R143";
+#if CLASSIC7_PORTABLE
+        Text = "iPod Classic 7 · R144 Portable";
+#else
+        Text = "iPod Classic 7 · R144";
+#endif
         AutoScaleMode = AutoScaleMode.None;
         ClientSize = new Size(528, 820);
         MinimumSize = new Size(538, 859);
@@ -73,8 +77,7 @@ sealed partial class ClassicForm : Form
         engine = new Engine(root)
         {
             NativeUsb =
-                options.Test != Scenario.Initialize
-                && (options.Test != Scenario.Controls || options.ConnectOnStart),
+                options.Test != Scenario.Controls || options.ConnectOnStart,
             ConnectOnStart = options.ConnectOnStart,
         };
         engine.Changed += RequestPaint;
@@ -109,6 +112,13 @@ sealed partial class ClassicForm : Form
 
     void BeforeClose(object sender, FormClosingEventArgs args)
     {
+        if (saving && args.CloseReason == CloseReason.UserClosing && options.Seconds == 0)
+        {
+            args.Cancel = true;
+            notice = "请等待设置保存完成，再关闭窗口";
+            RequestPaint();
+            return;
+        }
         if (args.Cancel || options.Seconds == 0 || !engine.Ready)
             return;
         try

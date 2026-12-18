@@ -69,7 +69,8 @@ sealed partial class ClassicForm
         wheel = new RectangleF(body.X + 55 * sx, body.Y + 295 * sx, 214 * sx, 214 * sx);
         center = new RectangleF(wheel.X + 75 * sx, wheel.Y + 75 * sx, 64 * sx, 64 * sx);
         holdSwitch = new RectangleF(body.X + 44 * sx, body.Y - 5 * sx, 59 * sx, 11 * sx);
-        usbButton = new RectangleF(x + 127 * sx, offsetY + 603 * sx, 186 * sx, 39 * sx);
+        usbButton = new RectangleF(x + 61 * sx, offsetY + 603 * sx, 186 * sx, 39 * sx);
+        saveButton = new RectangleF(x + 259 * sx, offsetY + 603 * sx, 120 * sx, 39 * sx);
     }
 
     int DeviceDpiValue()
@@ -385,6 +386,11 @@ sealed partial class ClassicForm
             usbButton,
             true
         );
+        using (var b = new SolidBrush(Color.FromArgb(226, 233, 240)))
+            FillRound(g, b, saveButton, 20 * sx);
+        TextAt(g, "保存设置", 13 * sx,
+            paintedChrome.Usb || paintedChrome.Hold ? Color.Gray : Color.FromArgb(44, 73, 99),
+            saveButton, true);
         string footer =
             paintedChrome.Notice.Length > 0 ? paintedChrome.Notice
             : paintedChrome.Hold ? "机身 Hold 已锁定"

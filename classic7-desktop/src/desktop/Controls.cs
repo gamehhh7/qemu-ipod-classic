@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Drawing;
 using System.Threading;
 using System.Windows.Forms;
@@ -43,6 +43,12 @@ sealed partial class ClassicForm
         LayoutDevice();
         if (e.Button != MouseButtons.Left)
             return;
+        if (saving) return;
+        if (saveButton.Contains(e.Location))
+        {
+            SaveSettings();
+            return;
+        }
         if (holdSwitch.Contains(e.Location))
         {
             ToggleHold();
@@ -141,6 +147,7 @@ sealed partial class ClassicForm
     protected override void OnMouseWheel(MouseEventArgs e)
     {
         base.OnMouseWheel(e);
+        if (saving) return;
         if (!engine.Ready || engine.Hold)
             return;
         int baseline = rotaryPosition,
@@ -166,6 +173,14 @@ sealed partial class ClassicForm
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
+        if (e.Control && e.KeyCode == Keys.S)
+        {
+            e.Handled = true;
+            if (!saveKeyDown) SaveSettings();
+            saveKeyDown = true;
+            return;
+        }
+        if (saving) return;
         if (!engine.Ready || closing)
             return;
         if (e.KeyCode == Keys.H)
@@ -196,6 +211,7 @@ sealed partial class ClassicForm
     protected override void OnKeyUp(KeyEventArgs e)
     {
         base.OnKeyUp(e);
+        if (e.KeyCode == Keys.S) saveKeyDown = false;
         if (e.KeyCode == Keys.H)
         {
             hKeyDown = false;
@@ -250,6 +266,7 @@ sealed partial class ClassicForm
     {
         CancelPress(true);
         base.OnDeactivate(e);
+        saveKeyDown = false;
     }
 
     protected override void OnMouseCaptureChanged(EventArgs e)

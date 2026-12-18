@@ -1,4 +1,21 @@
-# Two clickwheel iPods in QEMU, booting Apple's real firmware
+# iPod Classic 7 桌面模拟器 · Windows x64
+
+[**下载 R144 便携版**](https://github.com/gamehhh7/qemu-ipod-classic/releases/download/classic7-r144/Classic7-R144-Windows-x64.zip) · [**下载可编译源码**](https://github.com/gamehhh7/qemu-ipod-classic/archive/refs/tags/classic7-r144.zip) · [中文使用指南](classic7-desktop/standalone/GUIDE.txt) · [更新记录](classic7-desktop/CHANGELOG.md) · [Releases](https://github.com/gamehhh7/qemu-ipod-classic/releases/tag/classic7-r144)
+
+| 用途 | 操作 |
+| --- | --- |
+| 直接运行 | 完整解压 Windows x64 ZIP。把自己的 `Classic7-2.0.4.c7fw` 放进 `firmware`，双击 `iPodClassic7.exe` |
+| 源码编译 | 在本仓库选择 Code → Download ZIP 并完整解压，双击 [Build-Classic7.cmd](Build-Classic7.cmd)。成品在 `classic7-desktop\dist` |
+| 建立虚拟盘 | 第一次启动自动创建 8 GiB FAT32 盘，也可双击 `创建虚拟磁盘.cmd`。数据按需增长，已有盘不会清空 |
+| 备份和迁移 | 退出模拟器后复制整个便携版 `userdata`。已有开发版可在新窗口中选择自己的 `paths.local.json` 导入固件，原曲库继续在旧安装中使用 |
+
+**固件准备**　公开包不含 Apple 固件。除个人 .c7fw 外，可以将已解密的 `osos.payload.bin` 放入 `firmware`，在启动窗口点击「下载 Apple IPSW」或手动下载 [Apple 35.2.0.4 原始 IPSW](https://secure-appldnld.apple.com/iPod/SBML/osx/bundles/061-7299.20091217.Bghyt/iPod_35.2.0.4.ipsw)。IPSW 内的 OSOS 仍然加密，只有 IPSW 无法启动。首次选好语言后，回到主菜单点击「保存设置」或按 Ctrl+S。文件名、校验值、按键和传歌方法见 [Classic 7 桌面版说明](classic7-desktop/README.md)。
+
+**Windows build**　Extract the full source tree and run `Build-Classic7.cmd` on Windows 10/11 x64 with .NET Framework 4.8. The script downloads verified build dependencies and produces the portable ZIP. For the ready-to-run application, use the [Windows x64 release](https://github.com/gamehhh7/qemu-ipod-classic/releases/tag/classic7-r144). Supply your own compatible firmware. The first launch creates a sparse 8 GiB data volume. Apple’s IPSW also requires a decrypted 2.0.4 OSOS payload.
+
+---
+
+## Two clickwheel iPods in QEMU, booting Apple's real firmware
 
 This fork of [QEMU-iOS](https://github.com/devos50/qemu-ios) adds **two machines**
 that emulate clickwheel iPods and **boot real software dumped from the physical
@@ -359,7 +376,7 @@ The wiki is in Spanish.
 
 ## Windows Classic7 desktop overlay
 
-[`classic7-desktop/`](classic7-desktop/) contains the Windows shell and device models based on `1c33be87`. [R143](classic7-desktop/R143-20261218.md) batches virtual USB transfers and reduces memory use. In a Windows USB/IP test, writing 32 MiB with a forced flush took 12.63 seconds, down from 32.65. Reading the same 32 MiB test file after remounting took 4.01 seconds, down from 35.09. The [measurements](classic7-desktop/docs/R143-EVIDENCE.json) cover disposable volumes. The [device notes](classic7-desktop/docs/DEVICE-NOTES.md) describe Hold wake, audio and firmware-driven H.264 Baseline playback. See [build and migration](classic7-desktop/MIGRATION-HANDOFF.md) for the external QEMU build, FC1307 runtime, firmware and disk requirements.
+[`classic7-desktop/`](classic7-desktop/) contains the Windows shell and device models based on `1c33be87`. [R143](classic7-desktop/R143-20261218.md) batches virtual USB transfers and reduces memory use. In a Windows USB/IP test, writing 32 MiB with a forced flush took 12.63 seconds, down from 32.65. Reading the same 32 MiB test file after remounting took 4.01 seconds, down from 35.09. The [measurements](classic7-desktop/docs/R143-EVIDENCE.json) cover disposable volumes. The [device notes](classic7-desktop/docs/DEVICE-NOTES.md) describe Hold wake, audio and firmware-driven H.264 Baseline playback. For the self-contained build and the portable release see the [R144 quick start](classic7-desktop/README.md). The [development guide](classic7-desktop/MIGRATION-HANDOFF.md) covers the optional external FC1307 environment and legacy disks.
 
 ---
 

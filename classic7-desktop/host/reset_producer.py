@@ -94,11 +94,12 @@ class StableReceiver:
 
 
 class Producer:
-    def __init__(self, run_dir, port=PORT, trigger_timeout=60.0):
+    def __init__(self, run_dir, port=PORT, trigger_timeout=60.0, *, local_dock=None):
         self.run_dir = Path(run_dir)
         self.trace = HostTrace(self.run_dir / "qemu.log")
         self.port = port
         self.trigger_timeout = trigger_timeout
+        self.local_dock = local_dock
         self.stop_event = threading.Event()
         self.active_socket = None
         diagnostics = os.environ.get("CLASSIC7_DIAGNOSTICS") == "1"
@@ -327,10 +328,15 @@ class Producer:
                 + int(c.get("status_out_committed", False))
                 for c in self.result["native_control"]["controls"]
             )
-            if (
-                self.result["native_control"]["status"]
-                == "actual_identity_ready_for_single_Windows_owner"
-            ):
+            identity = self.result["native_control"]
+            ready = identity["status"] == "actual_identity_ready_for_single_Windows_owner"
+            if self.local_dock is not None:
+                if not ready:
+                    raise RuntimeError("Guest USB descriptors not available")
+                # A local dock never starts a USB/IP listener or hands ownership
+                # to Windows. Use only the device's advertised configuration.
+                self.result["local_dock"] = self.local_dock(walk, identity)
+            elif ready:
                 config = bytes.fromhex(
                     self.result["native_control"]["configuration_descriptor"]["raw_hex"]
                 )
