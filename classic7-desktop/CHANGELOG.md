@@ -1,5 +1,15 @@
 # iPod Classic 7 桌面版更新记录
 
+## R143 · 2026 年 12 月 18 日
+
+- 加快 Windows 虚拟 USB 文件传输。两块空白测试盘分别写入 32 MiB，含强制刷新，最终版耗时由 32.65 秒降至 12.63 秒。重新挂载读取同一份 32 MiB 文件，耗时由 35.09 秒降至 4.01 秒。退出顺序修复前，候选版的两次计时分别为 11.24 和 4.17 秒。每次写入仍由固件和存储后端确认。
+- 在曲库副本的启动和 USB 回环测试中，首次画面变化从 15.27 秒提前到 12.41 秒，QEMU 进程峰值工作集从 1,127 MiB 降至 231 MiB。重用液晶画面缓冲区，减少菜单重绘和缩放计算。优化 I²S 队列、DMA 和 YUV420 视频显示，保留原有采样率和虚拟时钟策略。
+- 修正窗口启动过程中关闭、切走窗口时按键没有释放、退出时重复停止音频和延迟关闭 USB 监听的问题。主机传输支持短包、取消、断开和重新连接，失败时保留已确认的长度。
+- 分离窗口、输入、画面、进程、设备和存储代码，统一构建与测试入口。正常运行不截图，自动验收最多保留四张截图。运行日志限制大小，滚动保留五次已关闭会话，改过或来源不明的文件保留。
+- 沿用现有虚拟盘和设备身份。继续使用 `bin\iPodClassic7.exe`，已有曲库无需重新导入。
+
+[本次实测及限制](R143-20261218.md) · [编译与迁移](MIGRATION-HANDOFF.md) · [测量数据](docs/R143-EVIDENCE.json)
+
 ## R142 · 2026 年 12 月 13 日
 
 - 修复切到 48 kHz 音乐时降调和播放变慢的问题。MP3 与 Apple 无损均跟随当前歌曲的采样率。
@@ -40,4 +50,4 @@ R141 保留原有固件、资料库和存档。
 
 本轮覆盖 revB 2.0.4、逐行 H.264 Baseline I/P、CAVLC 和 AAC-LC。未实现逐周期硬件时序、CABAC、B 片或隔行视频。音频测量取自静音前的数据，显示测量使用离屏绘制，未测实体扬声器、蓝牙和显示器的延迟。USB 和设备同步未在本轮重测。
 
-[操作与实测](R141-20261212.md) · [设备说明](acceptance/recovery-20261212/DEVICE-NOTES.md) · [构建方法](acceptance/recovery-20261212/BUILD.md) · [R141 测量数据](https://github.com/gamehhh7/qemu-ipod-classic/blob/d9b054e1466f435d9c6f82dd4a5eb4563e19a43b/classic7-desktop/acceptance/recovery-20261212/EVIDENCE.json)
+[操作与实测](R141-20261212.md) · [设备说明](docs/DEVICE-NOTES.md) · [构建方法](MIGRATION-HANDOFF.md) · [R141 测量数据](https://github.com/gamehhh7/qemu-ipod-classic/blob/d9b054e1466f435d9c6f82dd4a5eb4563e19a43b/classic7-desktop/acceptance/recovery-20261212/EVIDENCE.json)

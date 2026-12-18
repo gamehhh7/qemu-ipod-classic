@@ -39,7 +39,9 @@
 #include "io/net-listener.h"
 #include "qemu/sockets.h"
 #include "sysemu/sysemu.h"
+#include "sysemu/cpu-timers.h"
 #include "sysemu/runstate.h"
+#include "sysemu/runstate-action.h"
 #include "hw/usb.h"
 #include "hw/usb/ipod-host-protocol.h"
 #include "hw/usb/ipod-host-server.h"
@@ -50,29 +52,33 @@
 /* One live client, one session, one listener. Bounded by construction. */
 #define SERVER_MAX_CLIENTS 1
 
-/* Model register offsets used to arm EP0 (ordinary MMIO, not packet forcing). */
-#define REG_GAHBCFG   0x008u
-#define REG_DCTL      0x804u
-#define REG_DIEPCTL0  0x900u
-#define REG_DIEPTSIZ0 0x910u
-#define REG_DIEPDMA0  0x914u
-#define REG_DOEPCTL0  0xb00u
-#define REG_DOEPTSIZ0 0xb10u
-#define REG_DOEPDMA0  0xb14u
-#define REG_DOEPINT0  0xb08u
+#include "bulk_batch.h"
+QEMU_BUILD_BUG_ON(C7_BATCH_LIMIT + 32 > IPOD_HOST_PROTO_MAX_PAYLOAD);
+QEMU_BUILD_BUG_ON(C7_BATCH_LIMIT + C7_IN_HEADER > IPOD_HOST_PROTO_MAX_PAYLOAD);
 
-#define EPCTL_EPENA  (1u << 31)
-#define EPCTL_CNAK   (1u << 26)
-#define EPCTL_SNAK   (1u << 27)
-#define EPCTL_EPDIS  (1u << 30)
+/* Model register offsets used to arm EP0 (ordinary MMIO, not packet forcing). */
+#define REG_GAHBCFG 0x008u
+#define REG_DCTL 0x804u
+#define REG_DIEPCTL0 0x900u
+#define REG_DIEPTSIZ0 0x910u
+#define REG_DIEPDMA0 0x914u
+#define REG_DOEPCTL0 0xb00u
+#define REG_DOEPTSIZ0 0xb10u
+#define REG_DOEPDMA0 0xb14u
+#define REG_DOEPINT0 0xb08u
+
+#define EPCTL_EPENA (1u << 31)
+#define EPCTL_CNAK (1u << 26)
+#define EPCTL_SNAK (1u << 27)
+#define EPCTL_EPDIS (1u << 30)
 #define DOEPCTL_USBACTEP (1u << 15)
 #define DIEPCTL_USBACTEP (1u << 15)
 #define DOEPTSIZ_PKTCNT1 (1u << 29)
 #define DOEPTSIZ_XFRSIZ8 (1u << 19)
 #define DIEPTSIZ_PKTCNT1 (1u << 29)
-#define DIEPTSIZ_XFRSIZ   (1u << 19)
+#define DIEPTSIZ_XFRSIZ (1u << 19)
 #define GAHBCFG_DMAEN (1u << 5)
-#define DOEPINT_STUP  (1u << 3)
+#define DOEPINT_STUP (1u << 3)
 
 struct IPodHostServer {
     USBDevice *bridge;
@@ -128,11 +134,12 @@ struct IPodHostServer {
     QEMUTimer *watchdog;
     uint32_t lifetime_ms;
     Notifier exit_notifier;
+    Notifier shutdown_notifier;
 
     /* Session state. A session exists only after a matching OPEN. */
     bool session_open;
     bool session_closed;
-    bool desktop_service;
+    bool desktop_service, trace_service, trace_packets;
     uint64_t session_serial;
     uint64_t session_identity;
     uint64_t host_bus_token; /* acquired by native OPEN; terminal on close */
@@ -145,13 +152,16 @@ struct IPodHostServer {
     bool peer_mode;
     uint64_t next_peer_id;
     uint64_t bulk_out_sequence;
-    QEMUTimer *pulse_timer;bool pulse_pending;uint64_t pulse_token,pulse_sequence;
+    QEMUTimer *pulse_timer;
+    bool pulse_pending;
+    uint64_t pulse_token, pulse_sequence;
     QEMUTimer *batch_timer, *batch_deadline;
-    bool batch_pending;
-    unsigned batch_ep, batch_size, batch_at, batch_naks;
+    bool batch_pending, batch_timing, batch_waiting;
+    unsigned batch_naks, batch_ticks, batch_logged;
     uint64_t batch_token, batch_serial;
-    int64_t batch_started;
-    uint8_t batch_data[16384];
+    int64_t batch_started, batch_insns;
+    unsigned batch_progress;
+    C7BulkBatch batch;
     IPodHostServerStats stats;
 };
 
@@ -200,8 +210,7 @@ static uint16_t get_u16(const uint8_t *p)
 
 static uint32_t get_u32(const uint8_t *p)
 {
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
 static uint64_t get_u64(const uint8_t *p)
@@ -209,8 +218,7 @@ static uint64_t get_u64(const uint8_t *p)
     return (uint64_t)get_u32(p) | ((uint64_t)get_u32(p + 4) << 32);
 }
 
-static gboolean server_client_writable(QIOChannel *ioc, GIOCondition cond,
-                                       gpointer opaque);
+static gboolean server_client_writable(QIOChannel *ioc, GIOCondition cond, gpointer opaque);
 
 /*
  * Push whatever is buffered in tx_buf to the socket without blocking.
@@ -250,8 +258,8 @@ static int server_tx_flush(IPodHostServer *srv)
  * request is dispatched, which keeps request/response ordering strict and the
  * buffering bounded to one frame.
  */
-static int server_send(IPodHostServer *srv, uint16_t op, uint16_t status,
-                       const uint8_t *payload, uint32_t length)
+static int server_send(IPodHostServer *srv, uint16_t op, uint16_t status, const uint8_t *payload,
+                       uint32_t length)
 {
     int flushed;
 
@@ -285,8 +293,7 @@ static int server_send(IPodHostServer *srv, uint16_t op, uint16_t status,
     if (flushed == 0) {
         if (!srv->client_out_watch) {
             srv->client_out_watch =
-                qio_channel_add_watch(srv->client, G_IO_OUT,
-                                      server_client_writable, srv, NULL);
+                qio_channel_add_watch(srv->client, G_IO_OUT, server_client_writable, srv, NULL);
         }
     } else {
         srv->stats.frames_out++;
@@ -302,18 +309,16 @@ static int server_reply_refused(IPodHostServer *srv, uint16_t op, uint16_t reaso
     return server_send(srv, op, IPOD_HOST_ST_REFUSED, payload, sizeof(payload));
 }
 
-static int server_reply_unsupported(IPodHostServer *srv, uint16_t op,
-                                    uint16_t reason)
+static int server_reply_unsupported(IPodHostServer *srv, uint16_t op, uint16_t reason)
 {
     uint8_t payload[2];
     put_u16(payload, reason);
     srv->stats.unsupported++;
-    return server_send(srv, op, IPOD_HOST_ST_UNSUPPORTED, payload,
-                       sizeof(payload));
+    return server_send(srv, op, IPOD_HOST_ST_UNSUPPORTED, payload, sizeof(payload));
 }
 
-static int server_reply_negative(IPodHostServer *srv, uint16_t op,
-                                 int32_t backend_rc, uint16_t reason)
+static int server_reply_negative(IPodHostServer *srv, uint16_t op, int32_t backend_rc,
+                                 uint16_t reason)
 {
     uint8_t payload[6];
     put_u16(payload, reason);
@@ -322,8 +327,8 @@ static int server_reply_negative(IPodHostServer *srv, uint16_t op,
     return server_send(srv, op, IPOD_HOST_ST_NEGATIVE, payload, sizeof(payload));
 }
 
-static int server_reply_ok(IPodHostServer *srv, uint16_t op,
-                           const uint8_t *payload, uint32_t length)
+static int server_reply_ok(IPodHostServer *srv, uint16_t op, const uint8_t *payload,
+                           uint32_t length)
 {
     return server_send(srv, op, IPOD_HOST_ST_OK, payload, length);
 }
@@ -352,126 +357,22 @@ static void server_pulse_cancel(IPodHostServer *srv);
 static void server_batch_cancel(IPodHostServer *srv);
 static void server_close_client(IPodHostServer *srv);
 
-/* -------------------------------------------------------- guest-side access */
-
-/*
- * Program the real controller's EP0 OUT registers so that ONE 8-byte SETUP is
- * accepted into the declared synthetic RAM window. This is the same ordinary
- * MMIO sequence a firmware stand-in performs; it is NOT a packet or state
- * injection. It writes model registers through the device's own MemoryRegion.
- */
-static bool server_ctrl_write(IPodHostServer *srv, uint32_t off, uint32_t value)
-{
-    MemTxResult res;
-
-    /*
-     * Native mode must never write model MMIO: the real firmware owns EP0. This
-     * guard is belt-and-braces on top of the handler-level refusals, and the
-     * counter it feeds is asserted to stay zero by the native harness.
-     */
-    if (srv->mode == IPOD_HOST_MODE_NATIVE) {
-        return false;
-    }
-    res = memory_region_dispatch_write(&srv->controller->iomem, off, value,
-                                       MO_32 | MO_LE, MEMTXATTRS_UNSPECIFIED);
-    if (res == MEMTX_OK) {
-        srv->stats.mmio_writes++;
-        return true;
-    }
-    return false;
-}
-
-static bool server_arm_setup_receiver(IPodHostServer *srv, uint32_t dma_addr,
-                                      uint32_t length)
-{
-    if (length == 0 || length > 64 || (dma_addr & 3)) {
-        return false;
-    }
-    if (!server_ctrl_write(srv, REG_GAHBCFG, GAHBCFG_DMAEN)) {
-        return false;
-    }
-    /* Clear a stale SETUP-done interrupt, then arm the OUT endpoint. */
-    if (!server_ctrl_write(srv, REG_DOEPINT0, DOEPINT_STUP)) {
-        return false;
-    }
-    if (!server_ctrl_write(srv, REG_DOEPCTL0,
-                           EPCTL_EPENA | DOEPCTL_USBACTEP)) {
-        return false;
-    }
-    if (!server_ctrl_write(srv, REG_DOEPTSIZ0,
-                           DOEPTSIZ_PKTCNT1 | DOEPTSIZ_XFRSIZ8 | length)) {
-        return false;
-    }
-    if (!server_ctrl_write(srv, REG_DOEPDMA0, dma_addr)) {
-        return false;
-    }
-    srv->stats.arm_setup_calls++;
-    return true;
-}
-
-/*
- * Program the real controller's EP0 IN registers so a subsequent IN token can
- * stage up to `length` bytes from the declared synthetic RAM source window.
- * Again: model register writes only, no packet or completion fabrication.
- */
-static bool server_arm_synthetic_in(IPodHostServer *srv, uint32_t dma_addr,
-                                    uint32_t length)
-{
-    if (length == 0 || length > IPOD_HOST_RAM_IN_MAX || (dma_addr & 3)) {
-        return false;
-    }
-    if (!server_ctrl_write(srv, REG_GAHBCFG, GAHBCFG_DMAEN)) {
-        return false;
-    }
-    if (!server_ctrl_write(srv, REG_DIEPDMA0, dma_addr)) {
-        return false;
-    }
-    if (!server_ctrl_write(srv, REG_DIEPTSIZ0,
-                           DIEPTSIZ_PKTCNT1 | DIEPTSIZ_XFRSIZ | length)) {
-        return false;
-    }
-    /* EPENA|CNAK last: the controller arm sequence requires the enable last. */
-    if (!server_ctrl_write(srv, REG_DIEPCTL0,
-                           EPCTL_EPENA | EPCTL_CNAK | DIEPCTL_USBACTEP)) {
-        return false;
-    }
-    srv->stats.arm_in_calls++;
-    return true;
-}
-
-/* Read back the declared synthetic SETUP window through the address space. */
-static bool server_read_setup_window(IPodHostServer *srv, uint8_t *out,
-                                     uint32_t *actual)
-{
-    if (address_space_read(&address_space_memory, srv->ram_base,
-                           MEMTXATTRS_UNSPECIFIED, out,
-                           IPOD_HOST_RAM_SETUP_LEN) != MEMTX_OK) {
-        return false;
-    }
-    *actual = IPOD_HOST_RAM_SETUP_LEN;
-    srv->stats.setup_dma_reads++;
-    return true;
-}
-
 /* ---------------------------------------------------------------- handlers */
 
-static int server_op_hello(IPodHostServer *srv, const uint8_t *req,
-                           uint32_t req_len)
+static int server_op_hello(IPodHostServer *srv, const uint8_t *req, uint32_t req_len)
 {
     uint8_t out[32];
     uint32_t caps;
 
     if (req_len != 0) {
-        return server_reply_refused(srv, IPOD_HOST_OP_HELLO,
-                                    IPOD_HOST_REASON_MALFORMED);
+        return server_reply_refused(srv, IPOD_HOST_OP_HELLO, IPOD_HOST_REASON_MALFORMED);
     }
     /*
      * A closed session is terminal for this bounded server: report it instead
      * of answering the handshake as if the session were still usable.
      */
     if (srv->session_closed && !srv->desktop_service) {
-        return server_reply_refused(srv, IPOD_HOST_OP_HELLO,
-                                    IPOD_HOST_REASON_SESSION_CLOSED);
+        return server_reply_refused(srv, IPOD_HOST_OP_HELLO, IPOD_HOST_REASON_SESSION_CLOSED);
     }
     /*
      * The capability word IS the mode statement, and it is derived from the
@@ -481,7 +382,8 @@ static int server_op_hello(IPodHostServer *srv, const uint8_t *req,
      */
     if (srv->mode == IPOD_HOST_MODE_NATIVE) {
         caps = IPOD_HOST_CAP_OBSERVATION_ONLY | IPOD_HOST_CAP_NATIVE_CONTROLLER |
-               IPOD_HOST_CAP_BUS_RESET_EVENTS | (1u << 8) | IPOD_HOST_CAP_BULK_OUT_BATCH;
+               IPOD_HOST_CAP_BUS_RESET_EVENTS | IPOD_HOST_CAP_NATIVE_PEER |
+               IPOD_HOST_CAP_BULK_OUT_BATCH | IPOD_HOST_CAP_BULK_IN_BATCH | IPOD_HOST_CAP_BATCH_64K;
     } else {
         caps = IPOD_HOST_CAP_OBSERVATION_ONLY | IPOD_HOST_CAP_SYNTHETIC_RAM;
     }
@@ -506,50 +408,44 @@ static int server_op_hello(IPodHostServer *srv, const uint8_t *req,
      * layout a client could then try to use.
      */
     put_u32(out + 16, srv->mode == IPOD_HOST_MODE_NATIVE ? 0 : srv->ram_size);
-    put_u32(out + 20, srv->mode == IPOD_HOST_MODE_NATIVE
-                          ? 0 : IPOD_HOST_RAM_SETUP_OFFSET);
-    put_u32(out + 24, srv->mode == IPOD_HOST_MODE_NATIVE
-                          ? 0 : IPOD_HOST_RAM_IN_OFFSET);
-    put_u32(out + 28, srv->mode == IPOD_HOST_MODE_NATIVE
-                          ? 0 : IPOD_HOST_RAM_IN_MAX);
+    put_u32(out + 20, srv->mode == IPOD_HOST_MODE_NATIVE ? 0 : IPOD_HOST_RAM_SETUP_OFFSET);
+    put_u32(out + 24, srv->mode == IPOD_HOST_MODE_NATIVE ? 0 : IPOD_HOST_RAM_IN_OFFSET);
+    put_u32(out + 28, srv->mode == IPOD_HOST_MODE_NATIVE ? 0 : IPOD_HOST_RAM_IN_MAX);
     return server_reply_ok(srv, IPOD_HOST_OP_HELLO, out, sizeof(out));
 }
 
-static int server_op_open(IPodHostServer *srv, const uint8_t *req,
-                          uint32_t req_len)
+static int server_op_open(IPodHostServer *srv, const uint8_t *req, uint32_t req_len)
 {
     uint8_t out[32];
     uint64_t identity;
 
     if (req_len != 8) {
-        return server_reply_refused(srv, IPOD_HOST_OP_OPEN,
-                                    IPOD_HOST_REASON_MALFORMED);
+        return server_reply_refused(srv, IPOD_HOST_OP_OPEN, IPOD_HOST_REASON_MALFORMED);
     }
     identity = get_u64(req);
-    if (srv->desktop_service && srv->session_closed && identity == srv->identity) { srv->session_closed=false;srv->bulk_out_sequence=0;memset(&srv->peer,0,sizeof(srv->peer));srv->peer_mode=false; }
+    if (srv->desktop_service && srv->session_closed && identity == srv->identity) {
+        srv->session_closed = false;
+        srv->bulk_out_sequence = 0;
+        memset(&srv->peer, 0, sizeof(srv->peer));
+        srv->peer_mode = false;
+    }
     if (srv->session_closed) {
-        return server_reply_refused(srv, IPOD_HOST_OP_OPEN,
-                                    IPOD_HOST_REASON_SESSION_CLOSED);
+        return server_reply_refused(srv, IPOD_HOST_OP_OPEN, IPOD_HOST_REASON_SESSION_CLOSED);
     }
     if (srv->session_open) {
-        return server_reply_refused(srv, IPOD_HOST_OP_OPEN,
-                                    IPOD_HOST_REASON_SESSION_BUSY);
+        return server_reply_refused(srv, IPOD_HOST_OP_OPEN, IPOD_HOST_REASON_SESSION_BUSY);
     }
     if (identity != srv->identity) {
-        return server_reply_refused(srv, IPOD_HOST_OP_OPEN,
-                                    IPOD_HOST_REASON_IDENTITY);
+        return server_reply_refused(srv, IPOD_HOST_OP_OPEN, IPOD_HOST_REASON_IDENTITY);
     }
     if (!srv->xfer) {
         /* The real owner must exist (registered on the bridge) before a session. */
-        return server_reply_refused(srv, IPOD_HOST_OP_OPEN,
-                                    IPOD_HOST_REASON_NO_SESSION);
+        return server_reply_refused(srv, IPOD_HOST_OP_OPEN, IPOD_HOST_REASON_NO_SESSION);
     }
 
     if (srv->mode == IPOD_HOST_MODE_NATIVE &&
-        !ipod_classic_usb_host_bus_acquire(srv->controller, srv,
-                                         &srv->host_bus_token)) {
-        return server_reply_refused(srv, IPOD_HOST_OP_OPEN,
-                                    IPOD_HOST_REASON_BUS_EVENT);
+        !ipod_classic_usb_host_bus_acquire(srv->controller, srv, &srv->host_bus_token)) {
+        return server_reply_refused(srv, IPOD_HOST_OP_OPEN, IPOD_HOST_REASON_BUS_EVENT);
     }
     srv->session_open = true;
     srv->session_serial = (uint64_t)(srv->stats.session_opens + 1);
@@ -562,69 +458,21 @@ static int server_op_open(IPodHostServer *srv, const uint8_t *req,
     put_u64(out + 16, srv->host_bus_token);
     put_u64(out + 24, IPOD_HOST_BUS_MIN_RESET_NS);
     return server_reply_ok(srv, IPOD_HOST_OP_OPEN, out,
-                          srv->mode == IPOD_HOST_MODE_NATIVE ? 32 : 16);
+                           srv->mode == IPOD_HOST_MODE_NATIVE ? 32 : 16);
 }
-
-/*
- * Turn the owner's packet retirement record into the protocol's explicit
- * outcome. "ACCEPTED" only ever means the copied controller receiver accepted
- * the 8 SETUP bytes and performed its single DMA; it is NOT an ACK, an XFRC, a
- * status completion or a URB success.
- */
-static uint16_t server_setup_outcome(IPodHostXfer *xfer, uint64_t cookie,
-                                     ipod_host_packet_info_t *pi_out)
-{
-    ipod_host_packet_info_t pi;
-
-    memset(&pi, 0, sizeof(pi));
-    if (!cookie || !ipod_host_xfer_packet_info(xfer, cookie, &pi)) {
-        return IPOD_HOST_SETUP_PENDING;
-    }
-    if (pi_out) {
-        *pi_out = pi;
-    }
-    if (!pi.retired) {
-        /* Still parked in the transport: the honest answer is "pending". */
-        return IPOD_HOST_SETUP_PENDING;
-    }
-    if (pi.status == USB_RET_SUCCESS) {
-        return IPOD_HOST_SETUP_ACCEPTED;
-    }
-    if (pi.status == USB_RET_NAK) {
-        return IPOD_HOST_SETUP_NAK;
-    }
-    return IPOD_HOST_SETUP_NEGATIVE;
-}
-
-static int server_reply_setup(IPodHostServer *srv, uint16_t op, uint64_t handle,
-                              uint64_t cookie, const ipod_host_control_info_t *ci)
-{
-    uint8_t out[40];
-    ipod_host_packet_info_t pi;
-
-    memset(&pi, 0, sizeof(pi));
-    memset(out, 0, sizeof(out));
-    put_u64(out + 0, handle);
-    put_u64(out + 8, cookie);
-    put_u32(out + 16, ci->seq);
-    put_u16(out + 20, server_setup_outcome(srv->xfer, cookie, &pi));
-    put_u16(out + 22, 0);
-    put_u32(out + 24, (uint32_t)ci->setup_status);
-    put_u64(out + 28, ci->setup_epoch);
-    return server_reply_ok(srv, op, out, 36);
-}
-
 
 /* Real line consumer is the existing machine controller, never the bridge.
  * OPEN is not attach; bridge reset below only drains metadata after an actual
  * accepted ASSERT input. The partial core derives USBRST at that rising edge. */
-static int server_op_bus_reset(IPodHostServer *srv, uint16_t op,
-    const uint8_t *req, uint32_t req_len)
+static int server_op_bus_reset(IPodHostServer *srv, uint16_t op, const uint8_t *req,
+                               uint32_t req_len)
 {
     IPodHostBusResult result;
     uint8_t out[32] = {0};
     bool asserted = op == IPOD_HOST_OP_BUS_RESET_ASSERT;
-    if(srv->pulse_pending) return server_reply_refused(srv,op,IPOD_HOST_REASON_SESSION_BUSY);
+    if (srv->pulse_pending) {
+        return server_reply_refused(srv, op, IPOD_HOST_REASON_SESSION_BUSY);
+    }
     if (srv->mode != IPOD_HOST_MODE_NATIVE) {
         return server_reply_unsupported(srv, op, IPOD_HOST_REASON_WRONG_MODE);
     }
@@ -634,18 +482,17 @@ static int server_op_bus_reset(IPodHostServer *srv, uint16_t op,
     if (!srv->session_open || srv->session_closed || srv->closing || !srv->xfer) {
         return server_reply_refused(srv, op, IPOD_HOST_REASON_NO_SESSION);
     }
-    if (get_u64(req) != srv->session_serial ||
-        get_u64(req + 8) != srv->host_bus_token) {
+    if (get_u64(req) != srv->session_serial || get_u64(req + 8) != srv->host_bus_token) {
         return server_reply_refused(srv, op, IPOD_HOST_REASON_IDENTITY);
     }
-    result = ipod_classic_usb_host_bus_event(srv->controller, srv,
-        srv->host_bus_token, get_u64(req + 16), asserted);
+    result = ipod_classic_usb_host_bus_event(srv->controller, srv, srv->host_bus_token,
+                                             get_u64(req + 16), asserted);
     if (asserted && result == IPOD_HOST_BUS_OK) {
         usb_device_reset(srv->bridge); /* metadata, not a second electrical edge */
         (void)ipod_host_xfer_cancel(srv->xfer);
         srv->have_control = false;
         srv->control_handle = 0;
-        memset(&srv->peer,0,sizeof(srv->peer));
+        memset(&srv->peer, 0, sizeof(srv->peer));
     }
     put_u32(out, result);
     put_u32(out + 4, asserted);
@@ -654,712 +501,38 @@ static int server_op_bus_reset(IPodHostServer *srv, uint16_t op,
     put_u64(out + 24, IPOD_HOST_BUS_RECOVERY_NS);
     /* SHORT is negative even though its physical line withdrawal took place.
      * Other rejections do not consume seq. No response claims enumeration. */
-    return server_send(srv, op, result == IPOD_HOST_BUS_OK ?
-                       IPOD_HOST_ST_OK : IPOD_HOST_ST_NEGATIVE, out, sizeof(out));
+    return server_send(srv, op,
+                       result == IPOD_HOST_BUS_OK ? IPOD_HOST_ST_OK : IPOD_HOST_ST_NEGATIVE, out,
+                       sizeof(out));
 }
 
 static bool server_bus_tokens_ready(IPodHostServer *srv)
 {
     return srv->mode != IPOD_HOST_MODE_NATIVE ||
-        ipod_classic_usb_host_bus_ready(srv->controller, srv, srv->host_bus_token);
+           ipod_classic_usb_host_bus_ready(srv->controller, srv, srv->host_bus_token);
 }
 
-static int server_op_submit_setup(IPodHostServer *srv, const uint8_t *req,
-                                  uint32_t req_len)
-{
-    uint64_t handle = 0;
-    int final_status = 0;
-    int rc;
-    ipod_host_control_info_t ci;
+/* Keep the lease, protocol dispatch and connection lifetime together.
+ * These handlers share the private IPodHostServer state and reply helpers. */
+#include "server_control.inc"
+#include "server_queries.inc"
+#include "server_native.inc"
 
-    if (req_len != 8) {
-        return server_reply_refused(srv, IPOD_HOST_OP_SUBMIT_SETUP,
-                                    IPOD_HOST_REASON_MALFORMED);
-    }
-    if (!srv->session_open) {
-        return server_reply_refused(srv, IPOD_HOST_OP_SUBMIT_SETUP,
-                                    IPOD_HOST_REASON_NO_SESSION);
-    }
-    if (!server_bus_tokens_ready(srv)) {
-        return server_reply_refused(srv, IPOD_HOST_OP_SUBMIT_SETUP,
-                                    IPOD_HOST_REASON_RESET_RECOVERY);
-    }
-    if (srv->have_control) {
-        /* One control request per session keeps the ledger bound explicit. */
-        return server_reply_refused(srv, IPOD_HOST_OP_SUBMIT_SETUP,
-                                    IPOD_HOST_REASON_SESSION_BUSY);
-    }
-
-    rc = ipod_host_xfer_submit_control(srv->xfer, req, &handle, &final_status);
-    srv->stats.setup_submits++;
-    if (rc == IPOD_HOST_XFER_REJECTED) {
-        return server_reply_negative(srv, IPOD_HOST_OP_SUBMIT_SETUP,
-                                     final_status, IPOD_HOST_REASON_BACKEND);
-    }
-    if (rc != 0) {
-        return server_reply_negative(srv, IPOD_HOST_OP_SUBMIT_SETUP, rc,
-                                     IPOD_HOST_REASON_BACKEND);
-    }
-
-    srv->have_control = true;
-    srv->control_handle = handle;
-
-    memset(&ci, 0, sizeof(ci));
-    (void)ipod_host_xfer_control_info(srv->xfer, handle, &ci);
-    return server_reply_setup(srv, IPOD_HOST_OP_SUBMIT_SETUP, handle,
-                              ci.packet_cookie, &ci);
-}
-
-static int server_op_retry_setup(IPodHostServer *srv, const uint8_t *req,
-                                 uint32_t req_len)
-{
-    uint64_t handle;
-    uint64_t cookie = 0;
-    int rc;
-    ipod_host_control_info_t ci;
-
-    /* handle(8) */
-    if (req_len != 8) {
-        return server_reply_refused(srv, IPOD_HOST_OP_RETRY_SETUP,
-                                    IPOD_HOST_REASON_MALFORMED);
-    }
-    if (!srv->session_open) {
-        return server_reply_refused(srv, IPOD_HOST_OP_RETRY_SETUP,
-                                    IPOD_HOST_REASON_NO_SESSION);
-    }
-    if (!server_bus_tokens_ready(srv)) {
-        return server_reply_refused(srv, IPOD_HOST_OP_RETRY_SETUP,
-                                    IPOD_HOST_REASON_RESET_RECOVERY);
-    }
-    handle = get_u64(req);
-    if (!srv->have_control || handle != srv->control_handle) {
-        return server_reply_refused(srv, IPOD_HOST_OP_RETRY_SETUP,
-                                    IPOD_HOST_REASON_UNKNOWN_HANDLE);
-    }
-    rc = ipod_host_xfer_retry_setup(srv->xfer, handle, &cookie);
-    if (rc != 0) {
-        /* A retry is only legal after a NAK retirement; anything else is a
-         * negative answer, never a fabricated acceptance. */
-        return server_reply_negative(srv, IPOD_HOST_OP_RETRY_SETUP, rc,
-                                     IPOD_HOST_REASON_BAD_SHAPE);
-    }
-    memset(&ci, 0, sizeof(ci));
-    (void)ipod_host_xfer_control_info(srv->xfer, handle, &ci);
-    return server_reply_setup(srv, IPOD_HOST_OP_RETRY_SETUP, handle,
-                              ci.packet_cookie, &ci);
-}
-
-static int server_op_stage_in(IPodHostServer *srv, const uint8_t *req,
-                              uint32_t req_len)
-{
-    uint8_t out[24];
-    uint8_t buf[IPOD_HOST_RAM_IN_MAX];
-    uint64_t handle;
-    uint64_t cookie = 0;
-    uint32_t length;
-    int rc;
-
-    /* handle(8) + length(4) = 12 */
-    if (req_len != 12) {
-        return server_reply_refused(srv, IPOD_HOST_OP_STAGE_IN,
-                                    IPOD_HOST_REASON_MALFORMED);
-    }
-    if (!srv->session_open) {
-        return server_reply_refused(srv, IPOD_HOST_OP_STAGE_IN,
-                                    IPOD_HOST_REASON_NO_SESSION);
-    }
-    if (!server_bus_tokens_ready(srv)) {
-        return server_reply_refused(srv, IPOD_HOST_OP_STAGE_IN,
-                                    IPOD_HOST_REASON_RESET_RECOVERY);
-    }
-    handle = get_u64(req);
-    length = get_u32(req + 8);
-    if (!srv->have_control || handle != srv->control_handle) {
-        return server_reply_refused(srv, IPOD_HOST_OP_STAGE_IN,
-                                    IPOD_HOST_REASON_UNKNOWN_HANDLE);
-    }
-    if (length > IPOD_HOST_RAM_IN_MAX) {
-        return server_reply_refused(srv, IPOD_HOST_OP_STAGE_IN,
-                                    IPOD_HOST_REASON_OVERSIZE);
-    }
-
-    if (length == 0) {
-        /* Status stage of a no-data request: zero-length IN, no caller buffer. */
-        rc = ipod_host_xfer_submit_stage_in(srv->xfer, handle, NULL, 0, &cookie);
-    } else {
-        rc = ipod_host_xfer_submit_stage_in(srv->xfer, handle, buf, length,
-                                            &cookie);
-    }
-    srv->stats.stage_in_submits++;
-    if (rc != 0) {
-        return server_reply_negative(srv, IPOD_HOST_OP_STAGE_IN, rc,
-                                     IPOD_HOST_REASON_BAD_SHAPE);
-    }
-
-    memset(out, 0, sizeof(out));
-    put_u64(out + 0, cookie);
-    put_u32(out + 8, length);
-    put_u32(out + 12, 0);
-    put_u64(out + 16, handle);
-    return server_reply_ok(srv, IPOD_HOST_OP_STAGE_IN, out, sizeof(out));
-}
-
-static int server_op_observe(IPodHostServer *srv, const uint8_t *req,
-                             uint32_t req_len)
-{
-    uint8_t out[8 + 4 + 4 + 1 + 3 + 4 + 8 * 4 + IPOD_HOST_PROTO_MAX_PAYLOAD];
-    ipod_host_observation_t obs;
-    uint64_t handle;
-    uint32_t off = 0;
-    int rc;
-
-    if (req_len != 8) {
-        return server_reply_refused(srv, IPOD_HOST_OP_OBSERVE,
-                                    IPOD_HOST_REASON_MALFORMED);
-    }
-    if (!srv->session_open) {
-        return server_reply_refused(srv, IPOD_HOST_OP_OBSERVE,
-                                    IPOD_HOST_REASON_NO_SESSION);
-    }
-    handle = get_u64(req);
-    if (!srv->have_control || handle != srv->control_handle) {
-        return server_reply_refused(srv, IPOD_HOST_OP_OBSERVE,
-                                    IPOD_HOST_REASON_UNKNOWN_HANDLE);
-    }
-
-    memset(&obs, 0, sizeof(obs));
-    rc = ipod_host_xfer_observe(srv->xfer, handle, &obs);
-    if (rc == URA_ERR_STATE) {
-        return server_reply_refused(srv, IPOD_HOST_OP_OBSERVE,
-                                    IPOD_HOST_REASON_NOTHING_STAGED);
-    }
-    if (rc != 0) {
-        return server_reply_negative(srv, IPOD_HOST_OP_OBSERVE, rc,
-                                     IPOD_HOST_REASON_BACKEND);
-    }
-    srv->stats.observations++;
-
-    memset(out, 0, sizeof(out));
-    put_u32(out + off, obs.length); off += 4;
-    put_u32(out + off, obs.declared_length); off += 4;
-    out[off++] = obs.direction;
-    /*
-     * Provenance is a statement about where the bytes could have come from, so
-     * it is derived from the mode: a native observation can only ever be guest
-     * RAM the real firmware staged from, never the fixture's synthetic window.
-     */
-    out[off++] = (srv->mode == IPOD_HOST_MODE_NATIVE)
-                     ? (uint8_t)IPOD_HOST_SOURCE_GUEST_RAM
-                     : (uint8_t)IPOD_HOST_SOURCE_SYNTHETIC_RAM;
-    out[off++] = 1; /* observation_only: always true in this slice */
-    out[off++] = obs.staged ? 1 : 0;
-    put_u32(out + off, obs.seq); off += 4;
-    put_u64(out + off, obs.setup_epoch); off += 8;
-    put_u64(out + off, obs.stamp_owner); off += 8;
-    put_u64(out + off, obs.stamp_generation); off += 8;
-    put_u64(out + off, obs.stamp_id); off += 8;
-    memcpy(out + off, obs.bytes, obs.length); off += obs.length;
-    return server_reply_ok(srv, IPOD_HOST_OP_OBSERVE, out, off);
-}
-
-static int server_op_query_control(IPodHostServer *srv, const uint8_t *req,
-                                   uint32_t req_len)
-{
-    uint8_t out[40];
-    ipod_host_control_info_t ci;
-    uint64_t handle;
-
-    if (req_len != 8) {
-        return server_reply_refused(srv, IPOD_HOST_OP_QUERY_CONTROL,
-                                    IPOD_HOST_REASON_MALFORMED);
-    }
-    if (!srv->session_open) {
-        return server_reply_refused(srv, IPOD_HOST_OP_QUERY_CONTROL,
-                                    IPOD_HOST_REASON_NO_SESSION);
-    }
-    handle = get_u64(req);
-    memset(&ci, 0, sizeof(ci));
-    if (!ipod_host_xfer_control_info(srv->xfer, handle, &ci)) {
-        return server_reply_refused(srv, IPOD_HOST_OP_QUERY_CONTROL,
-                                    IPOD_HOST_REASON_UNKNOWN_HANDLE);
-    }
-    memset(out, 0, sizeof(out));
-    put_u64(out + 0, ci.req_handle);
-    put_u64(out + 8, ci.packet_cookie);
-    put_u32(out + 16, ci.seq);
-    out[20] = ci.direction;
-    out[21] = ci.open ? 1 : 0;
-    out[22] = ci.setup_retired ? 1 : 0;
-    out[23] = 0;
-    put_u32(out + 24, ci.declared_length);
-    put_u32(out + 28, (uint32_t)ci.setup_status);
-    put_u64(out + 32, ci.setup_epoch);
-    return server_reply_ok(srv, IPOD_HOST_OP_QUERY_CONTROL, out, sizeof(out));
-}
-
-static int server_op_query_packet(IPodHostServer *srv, const uint8_t *req,
-                                  uint32_t req_len)
-{
-    uint8_t out[48];
-    ipod_host_packet_info_t pi;
-    uint64_t cookie;
-
-    if (req_len != 8) {
-        return server_reply_refused(srv, IPOD_HOST_OP_QUERY_PACKET,
-                                    IPOD_HOST_REASON_MALFORMED);
-    }
-    if (!srv->session_open) {
-        return server_reply_refused(srv, IPOD_HOST_OP_QUERY_PACKET,
-                                    IPOD_HOST_REASON_NO_SESSION);
-    }
-    cookie = get_u64(req);
-    memset(&pi, 0, sizeof(pi));
-    if (!ipod_host_xfer_packet_info(srv->xfer, cookie, &pi)) {
-        return server_reply_refused(srv, IPOD_HOST_OP_QUERY_PACKET,
-                                    IPOD_HOST_REASON_UNKNOWN_COOKIE);
-    }
-    memset(out, 0, sizeof(out));
-    put_u64(out + 0, pi.cookie);
-    put_u32(out + 8, pi.seq);
-    put_u32(out + 12, (uint32_t)pi.reason);
-    put_u32(out + 16, (uint32_t)pi.status);
-    out[20] = pi.retired ? 1 : 0;
-    out[21] = pi.live ? 1 : 0;
-    out[22] = pi.was_async ? 1 : 0;
-    out[23] = pi.in_submit ? 1 : 0;
-    out[24] = pi.attached ? 1 : 0;
-    out[25] = 0;
-    out[26] = 0;
-    out[27] = 0;
-    put_u64(out + 28, pi.epoch);
-    put_u64(out + 36, pi.order);
-    return server_reply_ok(srv, IPOD_HOST_OP_QUERY_PACKET, out, 44);
-}
-
-static int server_op_pump(IPodHostServer *srv, const uint8_t *req,
-                          uint32_t req_len)
-{
-    uint8_t out[8];
-    uint64_t cookie;
-    int rc;
-
-    if (req_len != 8) {
-        return server_reply_refused(srv, IPOD_HOST_OP_PUMP,
-                                    IPOD_HOST_REASON_MALFORMED);
-    }
-    if (!srv->session_open) {
-        return server_reply_refused(srv, IPOD_HOST_OP_PUMP,
-                                    IPOD_HOST_REASON_NO_SESSION);
-    }
-    cookie = get_u64(req);
-    rc = ipod_host_xfer_pump(srv->xfer, cookie);
-    if (rc == URA_ERR_LATE) {
-        return server_reply_refused(srv, IPOD_HOST_OP_PUMP,
-                                    IPOD_HOST_REASON_UNKNOWN_COOKIE);
-    }
-    if (rc != 0) {
-        return server_reply_negative(srv, IPOD_HOST_OP_PUMP, rc,
-                                     IPOD_HOST_REASON_BACKEND);
-    }
-    memset(out, 0, sizeof(out));
-    put_u64(out + 0, cookie);
-    return server_reply_ok(srv, IPOD_HOST_OP_PUMP, out, sizeof(out));
-}
-
-static int server_op_cancel(IPodHostServer *srv, const uint8_t *req,
-                            uint32_t req_len)
+static int server_op_close(IPodHostServer *srv, const uint8_t *req, uint32_t req_len)
 {
     uint8_t out[8];
     int rc;
 
     if (req_len != 0) {
-        return server_reply_refused(srv, IPOD_HOST_OP_CANCEL,
-                                    IPOD_HOST_REASON_MALFORMED);
+        return server_reply_refused(srv, IPOD_HOST_OP_CLOSE, IPOD_HOST_REASON_MALFORMED);
     }
     if (!srv->session_open) {
-        return server_reply_refused(srv, IPOD_HOST_OP_CANCEL,
-                                    IPOD_HOST_REASON_NO_SESSION);
-    }
-    rc = ipod_host_xfer_cancel(srv->xfer);
-    /* The drain closes every control record; the handle is now stale. */
-    srv->have_control = false;
-    srv->control_handle = 0;
-    if (rc != 0) {
-        return server_reply_negative(srv, IPOD_HOST_OP_CANCEL, rc,
-                                     IPOD_HOST_REASON_BACKEND);
-    }
-    memset(out, 0, sizeof(out));
-    put_u64(out + 0, srv->session_serial);
-    return server_reply_ok(srv, IPOD_HOST_OP_CANCEL, out, sizeof(out));
-}
-
-static int server_op_arm_synthetic_in(IPodHostServer *srv, const uint8_t *req,
-                                      uint32_t req_len)
-{
-    uint8_t out[16];
-    uint32_t offset;
-    uint32_t length;
-
-    /*
-     * Native mode has no synthetic source window and must not program model
-     * MMIO. Refuse before reading the request so nothing can be misread as a
-     * range or session error.
-     */
-    if (srv->mode == IPOD_HOST_MODE_NATIVE) {
-        return server_reply_synthetic_only(srv, IPOD_HOST_OP_ARM_SYNTHETIC_IN);
-    }
-    /* offset(4) + length(4) */
-    if (req_len != 8) {
-        return server_reply_refused(srv, IPOD_HOST_OP_ARM_SYNTHETIC_IN,
-                                    IPOD_HOST_REASON_MALFORMED);
-    }
-    if (!srv->session_open) {
-        return server_reply_refused(srv, IPOD_HOST_OP_ARM_SYNTHETIC_IN,
-                                    IPOD_HOST_REASON_NO_SESSION);
-    }
-    offset = get_u32(req);
-    length = get_u32(req + 4);
-    if (length == 0 || length > IPOD_HOST_RAM_IN_MAX ||
-        offset != IPOD_HOST_RAM_IN_OFFSET ||
-        offset + length > srv->ram_size) {
-        return server_reply_refused(srv, IPOD_HOST_OP_ARM_SYNTHETIC_IN,
-                                    IPOD_HOST_REASON_RANGE);
-    }
-    if (!server_arm_synthetic_in(srv, (uint32_t)(srv->ram_base + offset),
-                                 length)) {
-        return server_reply_negative(srv, IPOD_HOST_OP_ARM_SYNTHETIC_IN,
-                                     -1, IPOD_HOST_REASON_BACKEND);
-    }
-    memset(out, 0, sizeof(out));
-    put_u32(out + 0, offset);
-    put_u32(out + 4, length);
-    put_u64(out + 8, srv->ram_base + offset);
-    return server_reply_ok(srv, IPOD_HOST_OP_ARM_SYNTHETIC_IN, out, sizeof(out));
-}
-
-static int server_op_arm_setup_receiver(IPodHostServer *srv, const uint8_t *req,
-                                        uint32_t req_len)
-{
-    uint8_t out[8];
-
-    if (srv->mode == IPOD_HOST_MODE_NATIVE) {
-        return server_reply_synthetic_only(srv,
-                                           IPOD_HOST_OP_ARM_SETUP_RECEIVER);
-    }
-    if (req_len != 4) {
-        return server_reply_refused(srv, IPOD_HOST_OP_ARM_SETUP_RECEIVER,
-                                    IPOD_HOST_REASON_MALFORMED);
-    }
-    if (!srv->session_open) {
-        return server_reply_refused(srv, IPOD_HOST_OP_ARM_SETUP_RECEIVER,
-                                    IPOD_HOST_REASON_NO_SESSION);
-    }
-    if (!server_arm_setup_receiver(srv,
-                                   (uint32_t)(srv->ram_base +
-                                              IPOD_HOST_RAM_SETUP_OFFSET),
-                                   get_u32(req))) {
-        return server_reply_negative(srv, IPOD_HOST_OP_ARM_SETUP_RECEIVER,
-                                     -1, IPOD_HOST_REASON_BACKEND);
-    }
-    memset(out, 0, sizeof(out));
-    put_u32(out + 0, IPOD_HOST_RAM_SETUP_OFFSET);
-    put_u32(out + 4, IPOD_HOST_RAM_SETUP_LEN);
-    return server_reply_ok(srv, IPOD_HOST_OP_ARM_SETUP_RECEIVER, out,
-                           sizeof(out));
-}
-
-static int server_op_read_setup_dma(IPodHostServer *srv, const uint8_t *req,
-                                    uint32_t req_len)
-{
-    uint8_t out[4 + IPOD_HOST_RAM_SETUP_LEN];
-    uint8_t bytes[IPOD_HOST_RAM_SETUP_LEN];
-    uint32_t actual = 0;
-
-    /*
-     * The synthetic read-back reads the fixture's declared window. Native mode
-     * has no such window, and must never fall back to a fixed address: the only
-     * legal native read-back is READ_NATIVE_SETUP, which is bound to whatever
-     * address the firmware itself programmed into DOEPDMA0.
-     */
-    if (srv->mode == IPOD_HOST_MODE_NATIVE) {
-        return server_reply_synthetic_only(srv, IPOD_HOST_OP_READ_SETUP_DMA);
-    }
-    if (req_len != 0) {
-        return server_reply_refused(srv, IPOD_HOST_OP_READ_SETUP_DMA,
-                                    IPOD_HOST_REASON_MALFORMED);
-    }
-    if (!srv->session_open) {
-        return server_reply_refused(srv, IPOD_HOST_OP_READ_SETUP_DMA,
-                                    IPOD_HOST_REASON_NO_SESSION);
-    }
-    if (!server_read_setup_window(srv, bytes, &actual)) {
-        return server_reply_negative(srv, IPOD_HOST_OP_READ_SETUP_DMA,
-                                     -1, IPOD_HOST_REASON_BACKEND);
-    }
-    memset(out, 0, sizeof(out));
-    put_u32(out + 0, actual);
-    memcpy(out + 4, bytes, actual);
-    return server_reply_ok(srv, IPOD_HOST_OP_READ_SETUP_DMA, out, 4 + actual);
-}
-
-/*
- * Native-only observation ops. These read; they never write. There is no op
- * anywhere in this protocol that can write guest RAM, a model register, a
- * USBPacket field, guest PC, or an IRQ line.
- */
-
-/* Real machine controller identity + the honest statement of what is absent. */
-static int server_op_native_info(IPodHostServer *srv, const uint8_t *req,
-                                 uint32_t req_len)
-{
-    uint8_t out[48];
-    const IPodUSBRegisters *r;
-    uint32_t caps;
-
-    if (req_len != 0) {
-        return server_reply_refused(srv, IPOD_HOST_OP_NATIVE_INFO,
-                                    IPOD_HOST_REASON_MALFORMED);
-    }
-    if (srv->mode != IPOD_HOST_MODE_NATIVE) {
-        /* The synthetic server has no machine controller to describe. */
-        srv->stats.refusals++;
-        return server_reply_refused(srv, IPOD_HOST_OP_NATIVE_INFO,
-                                    IPOD_HOST_REASON_WRONG_MODE);
-    }
-    if (!srv->controller) {
-        return server_reply_refused(srv, IPOD_HOST_OP_NATIVE_INFO,
-                                    IPOD_HOST_REASON_BACKEND);
-    }
-
-    r = &srv->controller->regs;
-    caps = IPOD_HOST_CAP_OBSERVATION_ONLY | IPOD_HOST_CAP_NATIVE_CONTROLLER |
-               IPOD_HOST_CAP_BUS_RESET_EVENTS | (1u << 8) | IPOD_HOST_CAP_BULK_OUT_BATCH;
-    if (srv->xfer) {
-        caps |= IPOD_HOST_CAP_OWNER_REGISTERED;
-    }
-    memset(out, 0, sizeof(out));
-    put_u32(out + 0, IPOD_HOST_PROTO_VERSION);
-    put_u32(out + 4, caps);
-    put_u64(out + 8, srv->identity);
-    /* Live controller line state: read-only facts, not inferred ones. */
-    out[16] = r->vbus ? 1 : 0;
-    out[17] = r->reset_line ? 1 : 0;
-    out[18] = (r->gusbcfg & (1u << 29)) ? 1 : 0; /* host mode */
-    out[19] = (r->gahbcfg & (1u << 5)) ? 1 : 0;  /* DMA enable */
-    /* Controller identity the machine instantiated (the USBOTG window base). */
-    put_u64(out + 24, (uint64_t)USBOTG_MEM_BASE);
-    put_u32(out + 32, (uint32_t)ipod_classic_usb_setup_epoch(srv->controller));
-    put_u32(out + 36, (uint32_t)ipod_classic_usb_in_arm_epoch(srv->controller));
-    put_u32(out + 40, (uint32_t)ipod_classic_usb_in_staged_len(srv->controller));
-    put_u32(out + 44, 0); /* reserved, always zero */
-    return server_reply_ok(srv, IPOD_HOST_OP_NATIVE_INFO, out, sizeof(out));
-}
-
-/*
- * Read back the 8 SETUP bytes the firmware's own receiver wrote, from the
- * address the firmware itself programmed into DOEPDMA0.
- *
- * The window is not a constant: it is whatever the guest chose. It is accepted
- * only if it is 4-byte aligned, inside a real RAM window of this machine, and
- * fully readable for 8 bytes. Anything else is an explicit "unsupported" --
- * there is no fallback address and no synthetic substitute.
- */
-static int server_op_read_native_setup(IPodHostServer *srv, const uint8_t *req,
-                                       uint32_t req_len)
-{
-    uint8_t out[4 + IPOD_HOST_RAM_SETUP_LEN];
-    uint8_t bytes[IPOD_HOST_RAM_SETUP_LEN];
-    uint32_t addr;
-    uint32_t end;
-
-    if (req_len != 0) {
-        return server_reply_refused(srv, IPOD_HOST_OP_READ_NATIVE_SETUP,
-                                    IPOD_HOST_REASON_MALFORMED);
-    }
-    if (srv->mode != IPOD_HOST_MODE_NATIVE) {
-        srv->stats.refusals++;
-        return server_reply_refused(srv, IPOD_HOST_OP_READ_NATIVE_SETUP,
-                                    IPOD_HOST_REASON_WRONG_MODE);
-    }
-    if (!srv->session_open) {
-        return server_reply_refused(srv, IPOD_HOST_OP_READ_NATIVE_SETUP,
-                                    IPOD_HOST_REASON_NO_SESSION);
-    }
-    if (!srv->controller) {
-        return server_reply_refused(srv, IPOD_HOST_OP_READ_NATIVE_SETUP,
-                                    IPOD_HOST_REASON_BACKEND);
-    }
-
-    /*
-     * The firmware-selected SETUP DMA target. If the guest has not armed EP0
-     * OUT with a DMA address, there is nothing to read and saying so is the
-     * only honest answer.
-     */
-    addr = srv->controller->regs.out_dma[0];
-    if (!addr || (addr & 3)) {
-        srv->stats.native_setup_absent++;
-        return server_reply_refused(srv, IPOD_HOST_OP_READ_NATIVE_SETUP,
-                                    IPOD_HOST_REASON_NOT_ARMED);
-    }
-    end = addr + (uint32_t)IPOD_HOST_RAM_SETUP_LEN;
-    if (end < addr) { /* 32-bit wrap */
-        srv->stats.native_setup_absent++;
-        return server_reply_refused(srv, IPOD_HOST_OP_READ_NATIVE_SETUP,
-                                    IPOD_HOST_REASON_RANGE);
-    }
-    if (!((addr >= SDRAM_MEM_BASE &&
-           end <= SDRAM_MEM_BASE + SDRAM_MEM_SIZE) ||
-          (addr >= SDRAM_UNCACHED_MEM_BASE &&
-           end <= SDRAM_UNCACHED_MEM_BASE + SDRAM_MEM_SIZE) ||
-          (addr >= IRAM0_MEM_BASE && end <= IRAM0_MEM_BASE + 0x20000u) ||
-          (addr >= IRAM1_MEM_BASE && end <= IRAM1_MEM_BASE + 0x20000u))) {
-        /*
-         * The guest programmed a DMA target outside every RAM window this
-         * machine maps. Refuse rather than read a device or an unmapped hole.
-         */
-        srv->stats.native_setup_absent++;
-        return server_reply_refused(srv, IPOD_HOST_OP_READ_NATIVE_SETUP,
-                                    IPOD_HOST_REASON_RANGE);
-    }
-    if (address_space_read(&address_space_memory, addr, MEMTXATTRS_UNSPECIFIED,
-                           bytes, IPOD_HOST_RAM_SETUP_LEN) != MEMTX_OK) {
-        srv->stats.native_setup_absent++;
-        return server_reply_negative(srv, IPOD_HOST_OP_READ_NATIVE_SETUP, -1,
-                                     IPOD_HOST_REASON_BACKEND);
-    }
-
-    srv->stats.native_setup_reads++;
-    memset(out, 0, sizeof(out));
-    put_u32(out + 0, IPOD_HOST_RAM_SETUP_LEN);
-    memcpy(out + 4, bytes, IPOD_HOST_RAM_SETUP_LEN);
-    return server_reply_ok(srv, IPOD_HOST_OP_READ_NATIVE_SETUP, out,
-                           sizeof(out));
-}
-
-/* Read-only EP0 arm snapshot: what the firmware has programmed, verbatim. */
-static int server_op_query_ep0(IPodHostServer *srv, const uint8_t *req,
-                               uint32_t req_len)
-{
-    uint8_t out[64];
-    const IPodUSBRegisters *r;
-
-    if (req_len != 0) {
-        return server_reply_refused(srv, IPOD_HOST_OP_QUERY_EP0,
-                                    IPOD_HOST_REASON_MALFORMED);
-    }
-    if (srv->mode != IPOD_HOST_MODE_NATIVE) {
-        srv->stats.refusals++;
-        return server_reply_refused(srv, IPOD_HOST_OP_QUERY_EP0,
-                                    IPOD_HOST_REASON_WRONG_MODE);
-    }
-    if (!srv->controller) {
-        return server_reply_refused(srv, IPOD_HOST_OP_QUERY_EP0,
-                                    IPOD_HOST_REASON_BACKEND);
-    }
-    r = &srv->controller->regs;
-    memset(out, 0, sizeof(out));
-    put_u32(out + 0, r->out_ctl[0]);
-    put_u32(out + 4, r->out_tsiz[0]);
-    put_u32(out + 8, r->out_dma[0]);
-    put_u32(out + 12, r->in_ctl[0]);
-    put_u32(out + 16, r->in_tsiz[0]);
-    put_u32(out + 20, r->in_dma[0]);
-    put_u32(out + 24, r->out_int[0]);
-    put_u32(out + 28, r->in_int[0]);
-    put_u32(out + 32, r->gahbcfg);
-    put_u32(out + 36, r->dcfg);
-    out[40] = r->vbus ? 1 : 0;
-    out[41] = r->reset_line ? 1 : 0;
-    out[42] = r->in_nak_requested ? 1 : 0;
-    out[43] = r->out_nak_requested ? 1 : 0;
-    put_u64(out + 48, ipod_classic_usb_setup_epoch(srv->controller));
-    put_u64(out + 56, ipod_classic_usb_in_arm_epoch(srv->controller));
-    srv->stats.ep0_queries++;
-    return server_reply_ok(srv, IPOD_HOST_OP_QUERY_EP0, out, sizeof(out));
-}
-
-static int server_op_stats(IPodHostServer *srv, const uint8_t *req,
-                           uint32_t req_len)
-{
-    uint8_t out[8 * 16];
-    ipod_host_xfer_stats_t xs;
-    uint32_t off = 0;
-
-    if (req_len != 0) {
-        return server_reply_refused(srv, IPOD_HOST_OP_STATS,
-                                    IPOD_HOST_REASON_MALFORMED);
-    }
-    memset(&xs, 0, sizeof(xs));
-    ipod_host_xfer_get_stats(srv->xfer, &xs);
-    memset(out, 0, sizeof(out));
-    put_u64(out + off, xs.submits); off += 8;
-    put_u64(out + off, xs.stage_in_submits); off += 8;
-    put_u64(out + off, xs.notifications); off += 8;
-    put_u64(out + off, xs.terminals); off += 8;
-    put_u64(out + off, xs.cancels); off += 8;
-    put_u64(out + off, xs.naks); off += 8;
-    put_u64(out + off, xs.observations); off += 8;
-    put_u64(out + off, xs.observation_refusals); off += 8;
-    put_u64(out + off, xs.rejects); off += 8;
-    put_u64(out + off, xs.bind_closes); off += 8;
-    put_u64(out + off, xs.fences); off += 8;
-    put_u64(out + off, xs.packets_freed); off += 8;
-    put_u64(out + off, xs.post_fence_notifications); off += 8;
-    put_u64(out + off, xs.control_closes); off += 8;
-    put_u64(out + off, xs.destroy_refused_no_fence); off += 8;
-    put_u64(out + off, xs.unregister_rc); off += 8;
-    return server_reply_ok(srv, IPOD_HOST_OP_STATS, out, off);
-}
-
-/*
- * Server-level statistics, separate from the owner's own counters above. A
- * client needs both to tell "the transport saw nothing" from "the owner had
- * nothing": the second one is the honest no-observation answer.
- */
-static int server_op_transport_stats(IPodHostServer *srv, const uint8_t *req,
-                                     uint32_t req_len)
-{
-    uint8_t out[8 * 12];
-    uint32_t off = 0;
-
-    if (req_len != 0) {
-        return server_reply_refused(srv, IPOD_HOST_OP_TRANSPORT_STATS,
-                                    IPOD_HOST_REASON_MALFORMED);
-    }
-    memset(out, 0, sizeof(out));
-    put_u64(out + off, srv->stats.client_connections); off += 8;
-    put_u64(out + off, srv->stats.frames_in); off += 8;
-    put_u64(out + off, srv->stats.frames_out); off += 8;
-    put_u64(out + off, srv->stats.protocol_errors); off += 8;
-    put_u64(out + off, srv->stats.synthetic_refusals); off += 8;
-    put_u64(out + off, srv->stats.native_setup_reads); off += 8;
-    put_u64(out + off, srv->stats.native_setup_absent); off += 8;
-    put_u64(out + off, srv->stats.ep0_queries); off += 8;
-    put_u64(out + off, srv->stats.mmio_writes); off += 8;
-    put_u64(out + off, (uint64_t)srv->mode); off += 8;
-    put_u64(out + off, srv->stats.native_watchdog_fired ? 1 : 0); off += 8;
-    put_u64(out + off, srv->stats.lifecycle_closed ? 1 : 0); off += 8;
-    return server_reply_ok(srv, IPOD_HOST_OP_TRANSPORT_STATS, out, off);
-}
-
-static int server_op_close(IPodHostServer *srv, const uint8_t *req,
-                           uint32_t req_len)
-{
-    uint8_t out[8];
-    int rc;
-
-    if (req_len != 0) {
-        return server_reply_refused(srv, IPOD_HOST_OP_CLOSE,
-                                    IPOD_HOST_REASON_MALFORMED);
-    }
-    if (!srv->session_open) {
-        return server_reply_refused(srv, IPOD_HOST_OP_CLOSE,
-                                    IPOD_HOST_REASON_NO_SESSION);
+        return server_reply_refused(srv, IPOD_HOST_OP_CLOSE, IPOD_HOST_REASON_NO_SESSION);
     }
     server_pulse_cancel(srv);
     if (srv->host_bus_token) {
-        ipod_classic_usb_host_bus_release(srv->controller, srv,
-            srv->host_bus_token, "protocol-close-abort");
+        ipod_classic_usb_host_bus_release(srv->controller, srv, srv->host_bus_token,
+                                          "protocol-close-abort");
         srv->host_bus_token = 0;
     }
     /* Drain the real owner first so no packet outlives the session. */
@@ -1372,8 +545,7 @@ static int server_op_close(IPodHostServer *srv, const uint8_t *req,
     memset(out, 0, sizeof(out));
     put_u64(out + 0, srv->session_serial);
     if (rc != 0) {
-        return server_reply_negative(srv, IPOD_HOST_OP_CLOSE, rc,
-                                     IPOD_HOST_REASON_BACKEND);
+        return server_reply_negative(srv, IPOD_HOST_OP_CLOSE, rc, IPOD_HOST_REASON_BACKEND);
     }
     /*
      * The session is over but the CONNECTION is not: the client may still ask
@@ -1384,146 +556,33 @@ static int server_op_close(IPodHostServer *srv, const uint8_t *req,
     return server_reply_ok(srv, IPOD_HOST_OP_CLOSE, out, sizeof(out));
 }
 
-static int server_op_link_snapshot(IPodHostServer *srv,uint32_t length)
-{
-    uint32_t facts[8];uint64_t now;uint8_t reply[64]={0};unsigned i;
-    if (srv->mode!=IPOD_HOST_MODE_NATIVE) return server_reply_unsupported(srv,0x37,IPOD_HOST_REASON_WRONG_MODE);
-    if (length) return server_reply_refused(srv,0x37,IPOD_HOST_REASON_MALFORMED);
-    ipod_classic_usb_link_snapshot(srv->controller,facts,&now);
-    for(i=0;i<8;i++) { put_u32(reply+i*4,facts[i]); }
-    put_u64(reply+32,now);put_u64(reply+40,srv->controller->host_bus_policy.asserted_ns);
-    put_u64(reply+48,srv->controller->host_bus_policy.released_ns);put_u64(reply+56,srv->controller->host_bus_policy.last_ns);
-    return server_reply_ok(srv,0x37,reply,sizeof(reply));
-}
-
-/* Dispatch one already-framed request. Returns -1 to end the connection. */
-
-void ipod_classic_usb_rx_journal(IPodClassicUSBState *,const char *,uint32_t,uint32_t,const uint8_t *);
-/* 0x30 SETUP(serial,token,setup8); 0x31 POLL_IN(serial,token,id,epoch);
- * 0x32 ACK_IN(serial,token,id,epoch,arm_nonce); 0x33 STATUS_OUT(same32).
- * Replies: result:i32,length:u32,id:u64,epoch:u64,nonce:u64,done:u32,bytes.
- * A completed native control does NOT complete an old bridge USB/IP URB.
- */
-static int server_op_peer(IPodHostServer *srv,uint16_t op,const uint8_t *req,
-                           uint32_t length)
-{
-    uint8_t out[36+64]={0};
-    uint32_t expected=op==0x30?24:op==0x32?40:32;
-    int result;
-    uint32_t bytes=0;
-    if (srv->mode!=IPOD_HOST_MODE_NATIVE) return server_reply_unsupported(srv,op,IPOD_HOST_REASON_WRONG_MODE);
-    if (length!=expected) return server_reply_refused(srv,op,IPOD_HOST_REASON_MALFORMED);
-    if (!srv->session_open || srv->session_closed || !srv->host_bus_token)
-        return server_reply_refused(srv,op,IPOD_HOST_REASON_NO_SESSION);
-    if (get_u64(req)!=srv->session_serial || get_u64(req+8)!=srv->host_bus_token)
-        return server_reply_refused(srv,op,IPOD_HOST_REASON_IDENTITY);
-    if (!server_bus_tokens_ready(srv)) return server_reply_refused(srv,op,IPOD_HOST_REASON_RESET_RECOVERY);
-    if (srv->have_control) return server_reply_refused(srv,op,IPOD_HOST_REASON_SESSION_BUSY);
-    if (op==0x30) {
-        if (srv->peer.open || srv->next_peer_id==UINT64_MAX)
-            return server_reply_refused(srv,op,IPOD_HOST_REASON_SESSION_BUSY);
-        ipod_classic_usb_rx_journal(srv->controller,"before_SETUP",op,0,req+16);
-        result=ipod_classic_usb_peer_begin(srv->controller,&srv->peer,req+16,srv->next_peer_id+1);
-        ipod_classic_usb_rx_journal(srv->controller,"after_SETUP",op,result,req+16);
-        if (result==IPOD_PEER_OK) {srv->next_peer_id++;srv->peer_mode=true;}
-    } else {
-        if (!srv->peer_mode || !srv->peer.open || get_u64(req+16)!=srv->peer.id ||
-            get_u64(req+24)!=srv->peer.epoch)
-            return server_reply_refused(srv,op,IPOD_HOST_REASON_UNKNOWN_HANDLE);
-        if (op==0x31) result=ipod_classic_usb_peer_poll(srv->controller,&srv->peer);
-        else if (op==0x32) result=ipod_classic_usb_peer_ack(srv->controller,&srv->peer,get_u64(req+32));
-        else result=ipod_classic_usb_peer_status_out(srv->controller,&srv->peer);
-        if (op==0x31 && result==IPOD_PEER_OK) bytes=srv->peer.actual;
-    }
-    if(op==0x32 || op==0x33)ipod_classic_usb_rx_journal(srv->controller,"after_ACK_or_STATUS",op,result,srv->peer.setup);
-    put_u32(out,(uint32_t)result);put_u32(out+4,bytes);
-    put_u64(out+8,srv->peer.id);put_u64(out+16,srv->peer.epoch);
-    put_u64(out+24,srv->peer.packet_nonce);put_u32(out+32,srv->peer.done);
-    if (bytes) memcpy(out+36,srv->peer.data,bytes);
-    fprintf(stderr,"USBPEER op=%02x result=%d id=%"PRIu64" epoch=%"PRIu64" arm=%"PRIu64" bytes=%u done=%d vns=%"PRId64"\n",
-        op,result,srv->peer.id,srv->peer.epoch,srv->peer.packet_nonce,bytes,
-        srv->peer.done,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
-    return server_send(srv,op,result<0?IPOD_HOST_ST_NEGATIVE:IPOD_HOST_ST_OK,out,36+bytes);
-}
-
-
-/* op34 OUT: serial/token/ep/length/sequence/bytes; op35 IN: serial/token/ep/0;
- * op36 ACK: serial/token/ep/0/nonce. Replies result/length/nonce/bytes (LE).
- * OUT accepted sequences are consumed before reply; lost replies are terminal,
- * not permission to replay a write. IN polling pins bytes; ACK alone consumes.
- */
-#include "native_pulse.inc"
-#include "native_batch.inc"
-static int server_op_bulk(IPodHostServer *srv,uint16_t op,const uint8_t *req,uint32_t length)
-{
-    uint8_t reply[16+512]={0};unsigned ep,n=0;uint64_t nonce=0,seq;
-    int rc;IPodBulkPacket *packet=NULL;
-    if (srv->mode!=IPOD_HOST_MODE_NATIVE) return server_reply_unsupported(srv,op,IPOD_HOST_REASON_WRONG_MODE);
-    if (length<(op==0x35?24:32)) return server_reply_refused(srv,op,IPOD_HOST_REASON_MALFORMED);
-    ep=get_u32(req+16);
-    if (!ep || ep>=IPOD_DWC_EP_SLOTS || (op!=0x34 && get_u32(req+20)))
-        return server_reply_refused(srv,op,IPOD_HOST_REASON_MALFORMED);
-    if (op==0x34) {
-        n=get_u32(req+20);
-        if (n>512 || length!=32+n) return server_reply_refused(srv,op,IPOD_HOST_REASON_MALFORMED);
-    } else if (length!=(op==0x35?24:32)) return server_reply_refused(srv,op,IPOD_HOST_REASON_MALFORMED);
-    if (!srv->session_open || srv->session_closed || !srv->host_bus_token)
-        return server_reply_refused(srv,op,IPOD_HOST_REASON_NO_SESSION);
-    if (get_u64(req)!=srv->session_serial || get_u64(req+8)!=srv->host_bus_token)
-        return server_reply_refused(srv,op,IPOD_HOST_REASON_IDENTITY);
-    if (!server_bus_tokens_ready(srv)) return server_reply_refused(srv,op,IPOD_HOST_REASON_RESET_RECOVERY);
-    if (srv->have_control || srv->peer.open) return server_reply_refused(srv,op,IPOD_HOST_REASON_SESSION_BUSY);
-    if (op==0x34) {
-        seq=get_u64(req+24);
-        if (srv->bulk_out_sequence==UINT64_MAX || seq!=srv->bulk_out_sequence+1)
-            return server_reply_refused(srv,op,IPOD_HOST_REASON_UNKNOWN_HANDLE);
-        rc=ipod_classic_usb_bulk_out(srv->controller,ep,req+32,n);
-        if (rc==IPOD_BULK_OK) {srv->bulk_out_sequence=seq;nonce=seq;}
-        else n=0;
-    } else if (op==0x35) {
-        rc=ipod_classic_usb_bulk_in(srv->controller,ep,&packet);
-        if (rc==IPOD_BULK_OK) {n=packet->length;nonce=packet->nonce;memcpy(reply+16,packet->bytes,n);}
-    } else {
-        nonce=get_u64(req+24);rc=ipod_classic_usb_bulk_ack(srv->controller,ep,nonce);
-    }
-    put_u32(reply,rc);put_u32(reply+4,n);put_u64(reply+8,nonce);
-    if (rc!=IPOD_BULK_WAIT && (rc!=IPOD_BULK_OK || getenv("CLASSIC7_DIAGNOSTICS"))) fprintf(stderr,"USBBULK op=%02x ep=%u result=%d bytes=%u nonce=%"PRIu64" vns=%"PRId64"\n",op,ep,rc,n,nonce,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
-    return server_send(srv,op,rc<0?IPOD_HOST_ST_NEGATIVE:IPOD_HOST_ST_OK,reply,16+(op==0x35?n:0));
-}
-
-static int server_op_endpoint_snapshot(IPodHostServer *srv,const uint8_t *req,uint32_t length)
-{
-    unsigned ep,in;uint8_t out[48]={0};IPodUSBRegisters *r;
-    if(srv->mode!=IPOD_HOST_MODE_NATIVE) return server_reply_unsupported(srv,0x3a,IPOD_HOST_REASON_WRONG_MODE);
-    if(length!=24 || !(ep=get_u32(req+16)) || ep>=IPOD_DWC_EP_SLOTS || (in=get_u32(req+20))>1)
-        return server_reply_refused(srv,0x3a,IPOD_HOST_REASON_MALFORMED);
-    if(!srv->session_open || srv->session_closed || !srv->host_bus_token)
-        return server_reply_refused(srv,0x3a,IPOD_HOST_REASON_NO_SESSION);
-    if(get_u64(req)!=srv->session_serial || get_u64(req+8)!=srv->host_bus_token)
-        return server_reply_refused(srv,0x3a,IPOD_HOST_REASON_IDENTITY);
-    r=&srv->controller->regs;
-    put_u32(out,1);put_u32(out+4,ep);put_u32(out+8,in);
-    put_u32(out+12,in?r->in_ctl[ep]:r->out_ctl[ep]);
-    put_u32(out+16,in?r->in_tsiz[ep]:r->out_tsiz[ep]);
-    put_u32(out+20,in?r->in_dma[ep]:r->out_dma[ep]);
-    put_u32(out+24,in?r->in_int[ep]:r->out_int[ep]);put_u32(out+28,ipod_usb_status(r));
-    put_u64(out+32,srv->controller->bulk.generation[in][ep]);put_u64(out+40,qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
-    return server_reply_ok(srv,0x3a,out,sizeof(out));
-}
-
-static int server_dispatch(IPodHostServer *srv, uint16_t op,
-                           const uint8_t *req, uint32_t req_len)
+static int server_dispatch(IPodHostServer *srv, uint16_t op, const uint8_t *req, uint32_t req_len)
 {
     /* The native wire permits exactly one outstanding RPC. */
-    if (srv->batch_pending) { return -1; }
-    if (op==0x3b) return server_op_batch_out(srv,req,req_len);
-    if (op==0x3a) return server_op_endpoint_snapshot(srv,req,req_len);
-    if (op==0x38) return server_op_pulse(srv,req,req_len);
-    if (op>=0x34 && op<=0x36) return server_op_bulk(srv,op,req,req_len);
-    if (op==0x37) return server_op_link_snapshot(srv,req_len);
-    if (op>=0x30 && op<=0x33) return server_op_peer(srv,op,req,req_len);
-    if (srv->peer_mode && ((op>=3 && op<=9) || op==15))
-        return server_reply_refused(srv,op,IPOD_HOST_REASON_WRONG_MODE);
+    if (srv->batch_pending) {
+        return -1;
+    }
+    if (op == IPOD_HOST_OP_BATCH_IN || op == IPOD_HOST_OP_BATCH_OUT) {
+        return server_op_batch(srv, op, req, req_len);
+    }
+    if (op == IPOD_HOST_OP_EP_SNAPSHOT) {
+        return server_op_endpoint_snapshot(srv, req, req_len);
+    }
+    if (op == IPOD_HOST_OP_RESET_PULSE) {
+        return server_op_pulse(srv, req, req_len);
+    }
+    if (op >= IPOD_HOST_OP_BULK_OUT && op <= IPOD_HOST_OP_BULK_ACK) {
+        return server_op_bulk(srv, op, req, req_len);
+    }
+    if (op == IPOD_HOST_OP_LINK_SNAPSHOT) {
+        return server_op_link_snapshot(srv, req_len);
+    }
+    if (op >= IPOD_HOST_OP_PEER_SETUP && op <= IPOD_HOST_OP_PEER_STATUS) {
+        return server_op_peer(srv, op, req, req_len);
+    }
+    if (srv->peer_mode && ((op >= 3 && op <= 9) || op == 15)) {
+        return server_reply_refused(srv, op, IPOD_HOST_REASON_WRONG_MODE);
+    }
     switch (op) {
     case IPOD_HOST_OP_BUS_RESET_ASSERT:
     case IPOD_HOST_OP_BUS_RESET_DEASSERT:
@@ -1607,8 +666,7 @@ static void server_close_client(IPodHostServer *srv)
     }
 }
 
-static gboolean server_client_writable(QIOChannel *ioc, GIOCondition cond,
-                                       gpointer opaque)
+static gboolean server_client_writable(QIOChannel *ioc, GIOCondition cond, gpointer opaque)
 {
     IPodHostServer *srv = opaque;
     int flushed;
@@ -1650,12 +708,11 @@ static gboolean server_client_writable(QIOChannel *ioc, GIOCondition cond,
 static bool server_header_valid(const uint8_t *header)
 {
     return get_u32(header) == IPOD_HOST_PROTO_MAGIC &&
-           get_u16(header + 4) == IPOD_HOST_PROTO_VERSION &&
-           get_u16(header + 8) == 0 && get_u16(header + 10) == 0;
+           get_u16(header + 4) == IPOD_HOST_PROTO_VERSION && get_u16(header + 8) == 0 &&
+           get_u16(header + 10) == 0;
 }
 
-static gboolean server_client_readable(QIOChannel *ioc, GIOCondition cond,
-                                       gpointer opaque)
+static gboolean server_client_readable(QIOChannel *ioc, GIOCondition cond, gpointer opaque)
 {
     IPodHostServer *srv = opaque;
     uint16_t op;
@@ -1681,7 +738,10 @@ static gboolean server_client_readable(QIOChannel *ioc, GIOCondition cond,
             if (rc == QIO_CHANNEL_ERR_BLOCK) {
                 return G_SOURCE_CONTINUE;
             }
-            if (getenv("CLASSIC7_SERVICE_TRACE")) fprintf(stderr,"DESKTOP-RX rc=%zd have=%u need=%u\n",rc,srv->rx_have,srv->rx_need);
+            if (srv->trace_service) {
+                fprintf(stderr, "DESKTOP-RX rc=%zd have=%u need=%u\n", rc, srv->rx_have,
+                        srv->rx_need);
+            }
             if (rc <= 0) {
                 /*
                  * The external client is gone. That is the normal end of a
@@ -1734,8 +794,7 @@ static gboolean server_client_readable(QIOChannel *ioc, GIOCondition cond,
          */
         srv->rx_have = 0;
         srv->rx_need = IPOD_HOST_PROTO_HEADER_SIZE;
-        if (server_dispatch(srv, op, srv->rx_buf + IPOD_HOST_PROTO_HEADER_SIZE,
-                            length) < 0) {
+        if (server_dispatch(srv, op, srv->rx_buf + IPOD_HOST_PROTO_HEADER_SIZE, length) < 0) {
             server_close_client(srv);
             server_request_stop(srv);
 
@@ -1753,8 +812,7 @@ static gboolean server_client_readable(QIOChannel *ioc, GIOCondition cond,
     }
 }
 
-static void server_accept(QIONetListener *listener, QIOChannelSocket *sioc,
-                          gpointer opaque)
+static void server_accept(QIONetListener *listener, QIOChannelSocket *sioc, gpointer opaque)
 {
     IPodHostServer *srv = opaque;
     Error *err = NULL;
@@ -1772,11 +830,12 @@ static void server_accept(QIONetListener *listener, QIOChannelSocket *sioc,
         server_close_client(srv);
         return;
     }
-    if (getenv("CLASSIC7_SERVICE_TRACE")) fprintf(stderr,"DESKTOP-ACCEPT have=%u need=%u\n",srv->rx_have,srv->rx_need);
+    if (srv->trace_service) {
+        fprintf(stderr, "DESKTOP-ACCEPT have=%u need=%u\n", srv->rx_have, srv->rx_need);
+    }
     srv->stats.client_connections++;
-    srv->client_watch = qio_channel_add_watch(srv->client, G_IO_IN,
-                                              server_client_readable, srv,
-                                              NULL);
+    srv->client_watch =
+        qio_channel_add_watch(srv->client, G_IO_IN, server_client_readable, srv, NULL);
 }
 
 /* ------------------------------------------------------------------- API */
@@ -1792,8 +851,8 @@ static void server_end_session(IPodHostServer *srv)
     server_batch_cancel(srv);
     server_pulse_cancel(srv);
     if (srv->host_bus_token) {
-        ipod_classic_usb_host_bus_release(srv->controller, srv,
-            srv->host_bus_token, "transport-close-abort");
+        ipod_classic_usb_host_bus_release(srv->controller, srv, srv->host_bus_token,
+                                          "transport-close-abort");
         srv->host_bus_token = 0;
     }
     if (srv->xfer) {
@@ -1811,7 +870,7 @@ static void server_end_session(IPodHostServer *srv)
 /*
  * Native lifecycle teardown of the TRANSPORT. Exactly once, whatever the
  * trigger: client EOF, a protocol error, the lifetime watchdog, or the QEMU
- * exit notifier. Idempotent.
+ * shutdown or exit notifier. Idempotent.
  *
  * The lifetime watchdog is deliberately NOT cancelled here. The declared total
  * bound belongs to the run, not to the transport: a client that connects and
@@ -1828,6 +887,9 @@ void ipod_host_server_close(IPodHostServer *srv)
     srv->stop_requested = true;
 
     if (srv->attached) {
+        if (srv->desktop_service) {
+            notifier_remove(&srv->shutdown_notifier);
+        }
         qemu_remove_exit_notifier(&srv->exit_notifier);
         srv->attached = false;
     }
@@ -1842,8 +904,7 @@ void ipod_host_server_close(IPodHostServer *srv)
     }
     if (srv->xfer) {
         /* Drain, unregister, fence, release remaining packet storage. */
-        srv->stats.unregister_rc =
-            (uint64_t)(int64_t)ipod_host_xfer_destroy(srv->xfer, NULL);
+        srv->stats.unregister_rc = (uint64_t)(int64_t)ipod_host_xfer_destroy(srv->xfer, NULL);
         srv->xfer = NULL;
     }
     srv->stats.lifecycle_closed = true;
@@ -1853,8 +914,10 @@ static void server_request_stop(IPodHostServer *srv)
 {
     if (srv->desktop_service && !srv->closing) {
         server_end_session(srv);
-        memset(&srv->peer,0,sizeof(srv->peer));srv->peer_mode=false;
-        srv->client_gone=false;srv->stop_requested=false;
+        memset(&srv->peer, 0, sizeof(srv->peer));
+        srv->peer_mode = false;
+        srv->client_gone = false;
+        srv->stop_requested = false;
         return; /* listener/owner remain; every new session gets a fresh token */
     }
     srv->stop_requested = true;
@@ -1884,6 +947,21 @@ static void server_watchdog_cb(void *opaque)
     qemu_system_shutdown_request(SHUTDOWN_CAUSE_HOST_UI);
 }
 
+/*
+ * Windows runs socket_cleanup() before QEMU's atexit notifiers. Disconnect
+ * the desktop listener at shutdown while Winsock and the main loop are live.
+ * A paused VM may resume, so keep its transport intact. The exit notifier
+ * remains a fallback for termination outside the main loop.
+ */
+static void server_shutdown_notify(Notifier *notifier, void *data)
+{
+    IPodHostServer *srv = container_of(notifier, IPodHostServer, shutdown_notifier);
+
+    if (shutdown_action != SHUTDOWN_ACTION_PAUSE) {
+        ipod_host_server_close(srv);
+    }
+}
+
 static void server_exit_notify(Notifier *notifier, void *data)
 {
     IPodHostServer *srv = container_of(notifier, IPodHostServer, exit_notifier);
@@ -1891,11 +969,9 @@ static void server_exit_notify(Notifier *notifier, void *data)
     ipod_host_server_close(srv);
 }
 
-IPodHostServer *ipod_host_server_new(USBDevice *bridge,
-                                     struct IPodClassicUSBState *controller,
-                                     uint8_t *ram, uint64_t ram_base,
-                                     uint32_t ram_size, uint64_t identity,
-                                     uint16_t port, uint32_t deadline_ms,
+IPodHostServer *ipod_host_server_new(USBDevice *bridge, struct IPodClassicUSBState *controller,
+                                     uint8_t *ram, uint64_t ram_base, uint32_t ram_size,
+                                     uint64_t identity, uint16_t port, uint32_t deadline_ms,
                                      Error **errp)
 {
     IPodHostServer *srv;
@@ -1945,8 +1021,7 @@ IPodHostServer *ipod_host_server_new(USBDevice *bridge,
  */
 IPodHostServer *ipod_host_server_new_native(USBDevice *bridge,
                                             struct IPodClassicUSBState *controller,
-                                            uint64_t identity, uint16_t port,
-                                            uint32_t lifetime_ms,
+                                            uint64_t identity, uint16_t port, uint32_t lifetime_ms,
                                             Error **errp)
 {
     IPodHostServer *srv;
@@ -1954,7 +1029,7 @@ IPodHostServer *ipod_host_server_new_native(USBDevice *bridge,
 
     if (!bridge || !controller) {
         error_setg(errp, "native host server requires the machine bridge and "
-                          "the machine controller");
+                         "the machine controller");
         return NULL;
     }
     if (!port) {
@@ -1973,13 +1048,15 @@ IPodHostServer *ipod_host_server_new_native(USBDevice *bridge,
 
     srv = g_new0(IPodHostServer, 1);
     srv->mode = IPOD_HOST_MODE_NATIVE;
+    srv->trace_service = g_strcmp0(getenv("CLASSIC7_SERVICE_TRACE"), "1") == 0;
+    srv->trace_packets = g_strcmp0(getenv("CLASSIC7_DIAGNOSTICS"), "1") == 0;
     srv->bridge = bridge;
     srv->controller = controller;
     srv->xfer = xfer;
     srv->identity = identity;
     srv->port = port;
     srv->lifetime_ms = lifetime_ms;
-    srv->desktop_service = getenv("IPOD_USB_DESKTOP_SERVICE") && !strcmp(getenv("IPOD_USB_DESKTOP_SERVICE"),"1");
+    srv->desktop_service = g_strcmp0(getenv("IPOD_USB_DESKTOP_SERVICE"), "1") == 0;
     srv->exit_notifier.notify = server_exit_notify;
     return srv;
 }
@@ -1991,7 +1068,7 @@ int ipod_host_server_attach(IPodHostServer *srv, Error **errp)
     }
     if (srv->mode != IPOD_HOST_MODE_NATIVE) {
         error_setg(errp, "attach is native-only: the synthetic server owns its "
-                          "own bounded loop");
+                         "own bounded loop");
         return URA_ERR_STATE;
     }
     if (srv->attached) {
@@ -2002,10 +1079,12 @@ int ipod_host_server_attach(IPodHostServer *srv, Error **errp)
      * One-shot watchdog, not a poll: it fires once and closes the transport.
      * The normal QEMU main loop keeps running either way.
      */
-    if (!srv->desktop_service) {
-    srv->watchdog = timer_new_ms(QEMU_CLOCK_REALTIME, server_watchdog_cb, srv);
-    timer_mod(srv->watchdog,
-              qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + srv->lifetime_ms);
+    if (srv->desktop_service) {
+        srv->shutdown_notifier.notify = server_shutdown_notify;
+        qemu_register_shutdown_notifier(&srv->shutdown_notifier);
+    } else {
+        srv->watchdog = timer_new_ms(QEMU_CLOCK_REALTIME, server_watchdog_cb, srv);
+        timer_mod(srv->watchdog, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + srv->lifetime_ms);
     }
     qemu_add_exit_notifier(&srv->exit_notifier);
     srv->attached = true;
@@ -2030,8 +1109,7 @@ int ipod_host_server_start(IPodHostServer *srv, Error **errp)
 
     srv->listener = qio_net_listener_new();
     qio_net_listener_set_name(srv->listener, "ipod-host-external");
-    rc = qio_net_listener_open_sync(srv->listener, addr, SERVER_MAX_CLIENTS,
-                                    errp);
+    rc = qio_net_listener_open_sync(srv->listener, addr, SERVER_MAX_CLIENTS, errp);
     qapi_free_SocketAddress(addr);
     if (rc < 0) {
         return -1;
@@ -2065,8 +1143,7 @@ int ipod_host_server_run(IPodHostServer *srv)
     srv->deadline = g_get_monotonic_time() + (int64_t)srv->deadline_ms * 1000;
 
     /* Hard wall-clock bound for the whole listen/accept/serve phase. */
-    timeout_id = g_timeout_add((guint)srv->deadline_ms,
-                               (GSourceFunc)g_main_loop_quit, srv->loop);
+    timeout_id = g_timeout_add((guint)srv->deadline_ms, (GSourceFunc)g_main_loop_quit, srv->loop);
 
     g_main_loop_run(srv->loop);
 
@@ -2085,8 +1162,7 @@ int ipod_host_server_run(IPodHostServer *srv)
     return 0;
 }
 
-int ipod_host_server_destroy(IPodHostServer *srv,
-                             IPodHostServerStats *out_stats)
+int ipod_host_server_destroy(IPodHostServer *srv, IPodHostServerStats *out_stats)
 {
     int rc = URA_OK;
 
@@ -2110,9 +1186,15 @@ int ipod_host_server_destroy(IPodHostServer *srv,
         if (out_stats) {
             *out_stats = srv->stats;
         }
-        if(srv->pulse_timer) timer_free(srv->pulse_timer);
-        if(srv->batch_timer) timer_free(srv->batch_timer);
-        if(srv->batch_deadline) timer_free(srv->batch_deadline);
+        if (srv->pulse_timer) {
+            timer_free(srv->pulse_timer);
+        }
+        if (srv->batch_timer) {
+            timer_free(srv->batch_timer);
+        }
+        if (srv->batch_deadline) {
+            timer_free(srv->batch_deadline);
+        }
         g_free(srv);
         return rc;
     }
@@ -2134,15 +1216,20 @@ int ipod_host_server_destroy(IPodHostServer *srv,
     if (out_stats) {
         *out_stats = srv->stats;
     }
-    if(srv->pulse_timer) timer_free(srv->pulse_timer);
-    if(srv->batch_timer) timer_free(srv->batch_timer);
-    if(srv->batch_deadline) timer_free(srv->batch_deadline);
+    if (srv->pulse_timer) {
+        timer_free(srv->pulse_timer);
+    }
+    if (srv->batch_timer) {
+        timer_free(srv->batch_timer);
+    }
+    if (srv->batch_deadline) {
+        timer_free(srv->batch_deadline);
+    }
     g_free(srv);
     return rc;
 }
 
-void ipod_host_server_get_stats(const IPodHostServer *srv,
-                                IPodHostServerStats *out)
+void ipod_host_server_get_stats(const IPodHostServer *srv, IPodHostServerStats *out)
 {
     if (srv && out) {
         *out = srv->stats;

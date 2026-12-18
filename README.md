@@ -359,7 +359,7 @@ The wiki is in Spanish.
 
 ## Windows Classic7 desktop overlay
 
-[`classic7-desktop/`](classic7-desktop/) contains the Windows shell and device-model overlay based on `1c33be87`. The [R142 update](classic7-desktop/CHANGELOG.md) fixes slow, low-pitched 48 kHz tracks and supports Apple Lossless playback through SM1. It retains the earlier Hold wake and firmware-driven H.264 Baseline support. The [device notes](classic7-desktop/acceptance/recovery-20261212/DEVICE-NOTES.md) and [build instructions](classic7-desktop/MIGRATION-HANDOFF.md) describe the scope and limitations. This branch contains source and test results only. Supply your own firmware and storage.
+[`classic7-desktop/`](classic7-desktop/) contains the Windows shell and device models based on `1c33be87`. [R143](classic7-desktop/R143-20261218.md) batches virtual USB transfers and reduces memory use. In a Windows USB/IP test, writing 32 MiB with a forced flush took 12.63 seconds, down from 32.65. Reading the same 32 MiB test file after remounting took 4.01 seconds, down from 35.09. The [measurements](classic7-desktop/docs/R143-EVIDENCE.json) cover disposable volumes. The [device notes](classic7-desktop/docs/DEVICE-NOTES.md) describe Hold wake, audio and firmware-driven H.264 Baseline playback. See [build and migration](classic7-desktop/MIGRATION-HANDOFF.md) for the external QEMU build, FC1307 runtime, firmware and disk requirements.
 
 ---
 

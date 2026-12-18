@@ -9,8 +9,12 @@ static IPodMMIOTracePolicy ipod_mmio_observer_policy;
 
 static inline bool ipod_mmio_observer_enabled(void)
 {
-    const char *s = getenv("IPOD_USB_MMIO_OBSERVER");
-    return s && !strcmp(s, "1");
+    /* Process options stay fixed. Called on every BQL-protected register access. */
+    static int enabled = -1;
+    if (unlikely(enabled < 0)) {
+        enabled = g_strcmp0(getenv("IPOD_USB_MMIO_OBSERVER"), "1") == 0;
+    }
+    return enabled;
 }
 
 static inline void ipod_mmio_observe(unsigned region, hwaddr off, uint64_t value,

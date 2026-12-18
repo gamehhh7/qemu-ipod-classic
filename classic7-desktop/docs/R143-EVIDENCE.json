@@ -1,0 +1,322 @@
+{
+  "revision": "R143",
+  "tested_utc": "2026-12-18",
+  "platform": "Windows x64, revB 2.0.4, private disposable disks",
+  "runtime_sha256": {
+    "bin/iPodClassic7.exe": "c3122d520f58cc85206ad8f15be7a48f49201935556e99ef27b693ce3f375cec",
+    "engine/avcodec-63.dll": "bf93be8d3b2ba08dfb375eac5ff77c0c48b7dc126fe4cd42289a323ebcdf78fe",
+    "engine/avutil-61.dll": "a0ec4b6cb7dc51eef93294c14e6a40620570334580fe840b4ff015794491ad5b",
+    "engine/qemu-system-arm-classic7.exe": "284410b85ac280d2dfaddc81f57b0188d69ceff93668f16f892b40ba32bc6ef4",
+    "engine/swresample-7.dll": "4793175b770cef4e43bd7bd9de19c71f536c3d4ab7c94a0b17c2d408d31d962b"
+  },
+  "windows_usbip": {
+    "method": "One timed operation per size and build. Windows USB/IP UDE, same launcher with 128 MiB TCG cache, original or updated QEMU, host and storage. New 8 GiB FAT32 data volume for each write series. 64 KiB writes with WriteThrough, Flush(true) and close. File creation included, payload generation and SHA-256 excluded. Eject, exit, and remount for reads of the same file. OS caching possible. No iTunes.",
+    "trace_window": "Native completions from 50 ms before start through 80 ms after end. Extra large reads can include background Windows volume traffic.",
+    "R142": {
+      "write_1_MiB": {
+        "seconds": 1.0882204,
+        "MiB_s": 0.9189,
+        "observed_64_KiB_requests": 16,
+        "failed_requests_in_window": 0
+      },
+      "write_32_MiB": {
+        "seconds": 32.6525026,
+        "MiB_s": 0.98,
+        "observed_64_KiB_requests": 512,
+        "failed_requests_in_window": 0
+      },
+      "read_32_MiB": {
+        "seconds": 35.0907555,
+        "MiB_s": 0.9119,
+        "observed_64_KiB_requests": 517,
+        "failed_requests_in_window": 0
+      }
+    },
+    "R143_before_exit_cleanup": {
+      "write_1_MiB": {
+        "seconds": 0.1222953,
+        "MiB_s": 8.1769,
+        "observed_64_KiB_requests": 16,
+        "failed_requests_in_window": 0
+      },
+      "write_32_MiB": {
+        "seconds": 11.2365894,
+        "MiB_s": 2.8478,
+        "observed_64_KiB_requests": 512,
+        "failed_requests_in_window": 0
+      },
+      "read_32_MiB": {
+        "seconds": 4.1717621,
+        "MiB_s": 7.6706,
+        "observed_64_KiB_requests": 527,
+        "failed_requests_in_window": 0
+      }
+    },
+    "R143_release": {
+      "write_1_MiB": {
+        "seconds": 0.1194279,
+        "MiB_s": 8.3733,
+        "observed_64_KiB_requests": 16,
+        "failed_requests_in_window": 0
+      },
+      "write_32_MiB": {
+        "seconds": 12.6250417,
+        "MiB_s": 2.5346,
+        "observed_64_KiB_requests": 512,
+        "failed_requests_in_window": 0
+      },
+      "read_32_MiB": {
+        "seconds": 4.0148022,
+        "MiB_s": 7.9705,
+        "observed_64_KiB_requests": 512,
+        "failed_requests_in_window": 0
+      }
+    },
+    "checks": {
+      "persisted_sha256_verified_offline": true,
+      "windows_eject_configret": [
+        0,
+        0
+      ],
+      "virtual_disks_after_disconnect": [
+        0,
+        0
+      ],
+      "immediate_cached_read_not_used": true
+    },
+    "excluded": "An earlier R142 write to a nonempty volume overlapped 45.625 MiB of reads. The clean write series above used newly initialized blank volumes for both builds."
+  },
+  "emulation": {
+    "method": "Menu and 32 x 64 KiB loopback transfer per phase on a library copy, with original versus updated translation cache settings. Sample guest process WorkingSet64 every 0.5 s from readiness through shutdown. First observed sequence > 1 measured from test launch. The release run includes a reconnect. Other process memory and OS file cache excluded.",
+    "R142_default_TCG": {
+      "peak_guest_MiB": 1126.969,
+      "jit_bytes": [
+        29259423,
+        34753567
+      ],
+      "flushes": [
+        0,
+        0
+      ],
+      "usb": [
+        {
+          "urbs": 525,
+          "tags": 177,
+          "restored_and_verified": true
+        }
+      ],
+      "observed_first_change_s": 15.265
+    },
+    "R143_TCG_128_MiB": {
+      "peak_guest_MiB": 231.215,
+      "jit_bytes": [
+        29044623,
+        32288319,
+        32806191
+      ],
+      "flushes": [
+        0,
+        0,
+        0
+      ],
+      "usb": [
+        {
+          "urbs": 525,
+          "tags": 177,
+          "restored_and_verified": true
+        },
+        {
+          "urbs": 495,
+          "tags": 165,
+          "restored_and_verified": true
+        }
+      ],
+      "observed_first_change_s": 12.407
+    },
+    "R143_media": {
+      "peak_guest_MiB": 266.598,
+      "jit_bytes": [
+        35745663,
+        39551519,
+        40263167,
+        40268223
+      ],
+      "flushes": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "observed_first_change_s": 12.582
+    },
+    "video_sample": {
+      "method": "Opening of the same movie. Same 128 MiB launcher, frames displayed and process CPU seconds between the samples nearest 3.5 and 13.5 seconds after selection. Single short interval, not a sustained FPS guarantee.",
+      "R142": {
+        "wall_s": 10.084,
+        "received": 242,
+        "presented": 242,
+        "qemu_cpu_s": 4.2187,
+        "backend_cpu_s": 1.1094,
+        "desktop_cpu_s": 2.75
+      },
+      "R143": {
+        "wall_s": 10.083,
+        "received": 238,
+        "presented": 238,
+        "qemu_cpu_s": 3.7031,
+        "backend_cpu_s": 0.2656,
+        "desktop_cpu_s": 2.3125
+      }
+    }
+  },
+  "playback": {
+    "R143_release": {
+      "video_play_pause_resume_exit": true,
+      "hold_readback": [
+        true,
+        false
+      ],
+      "manual_track_starts": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "SM1_kick_slot_VIC18_sequences": [
+        2201,
+        2201,
+        2201
+      ],
+      "firmware_irq_clears": 2201,
+      "stable_48k_Hz": [
+        47997,
+        48002
+      ],
+      "stable_44k1_Hz": [
+        44106,
+        44089,
+        44099
+      ],
+      "measurement": "I2S bytes divided by four and wall time, about 5 s per block. Selected steady blocks only. Session muted after the software path."
+    },
+    "R143_before_exit_cleanup": {
+      "manual_track_starts": 5,
+      "SM1_kick_slot_VIC18_sequences": [
+        7630,
+        7630,
+        7630
+      ],
+      "hold_unlock": true
+    }
+  },
+  "microbenchmarks": {
+    "RFB": {
+      "method": "20 warmups then 400 mixed full/partial frames, three runs per side, synthetic TCP and LCD copy only.",
+      "R142": {
+        "elapsed_ms": [
+          270.652,
+          282.371,
+          252.138
+        ],
+        "managed_allocated_bytes_each": 65317664,
+        "gen2_each": 19
+      },
+      "R143": {
+        "elapsed_ms": [
+          47.181,
+          46.256,
+          45.481
+        ],
+        "managed_allocated_bytes_each": 34328,
+        "gen2_each": 0
+      }
+    },
+    "storage": {
+      "method": "Three paired runs, 256 x 64 KiB synthetic warm reads through TCP, 16 warmups.",
+      "R142": {
+        "median_ms": [
+          2.27535,
+          2.3629,
+          2.3347
+        ],
+        "p95_ms": [
+          2.6129,
+          3.5661,
+          2.9857
+        ],
+        "log_bytes": [
+          117795,
+          117768,
+          117740
+        ]
+      },
+      "R143": {
+        "median_ms": [
+          1.77,
+          1.80505,
+          1.8148
+        ],
+        "p95_ms": [
+          2.1017,
+          2.1064,
+          2.1182
+        ],
+        "log_bytes": [
+          543,
+          810,
+          812
+        ]
+      }
+    }
+  },
+  "regressions": {
+    "native_compilation_targets": 25,
+    "native_sources_and_headers_seen": 82,
+    "python_tests": {
+      "manifests": 3,
+      "host": 30,
+      "usbip": 70,
+      "persistence": 12,
+      "storage_transactions": 11,
+      "durable_tcp": 6
+    },
+    "native": {
+      "usb_transfers": 9177,
+      "sm1_blocks": 4096,
+      "aac_blocks": 600,
+      "alac_pcm_bits": [
+        16,
+        20,
+        24
+      ],
+      "avc_valid": 48,
+      "avc_rejected": 7,
+      "dsound_writes": 4000,
+      "dsound_delayed": 240,
+      "dma_linked": 1028,
+      "dma_order_and_bounds": 255,
+      "i2s_writes": 1000000,
+      "rgb_pixels": 4096,
+      "yuv_pixels": 379440
+    },
+    "desktop": {
+      "rfb_frames": 80,
+      "key_repeats": 1400,
+      "render_sizes": 4,
+      "accepted_screenshots_retained": 4,
+      "closed_sessions_retained": 5,
+      "close_during_startup_ms": 105,
+      "storage_clean_exit_ms": 956
+    },
+    "final_shutdown": "No forced exit, duplicate DirectSound stop warning or WSAEventSelect warning in final playback, two Windows USB sessions or loopback reconnect."
+  },
+  "not_tested": [
+    "physical speaker or Bluetooth playback",
+    "full playlist endurance",
+    "long natural sleep in R143",
+    "iTunes library sync",
+    "physical iPod USB speed",
+    "cycle-exact AVC or arbitrary H.264 profiles"
+  ]
+}

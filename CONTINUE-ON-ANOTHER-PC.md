@@ -1,5 +1,5 @@
 # Continue Windows Classic7 work on another PC
 
-R142 was prepared on 2026-12-13. Start with [migration and dependencies](classic7-desktop/MIGRATION-HANDOFF.md), [release notes](classic7-desktop/CHANGELOG.md) and [measurement scope](classic7-desktop/acceptance/recovery-20261212/EVIDENCE.json).
+Use the [R143 build and migration guide](classic7-desktop/MIGRATION-HANDOFF.md), [changelog](classic7-desktop/CHANGELOG.md) and [test results](classic7-desktop/R143-20261218.md). Verify a checkout from the `classic7-desktop` directory with `python -B verify_delivery.py --source`.
 
-This branch contains source, tests and documentation. Bring your own compatible firmware, seed and personal storage. Back up the entire userdata directory while the emulator is stopped. Keep a single writer per virtual disk. [R141](classic7-desktop/R141-20261212.md) covers the earlier sleep, audio and video fixes.
+This branch supplies source, tests and documentation. Bring your own compatible firmware, base image and build dependencies. Safely eject and disconnect the virtual iPod before stopping the emulator. Back up the complete `userdata` directory with its sidecar files and device identity. Keep the base image at the same absolute path. Test on a separate copy and use one writer per virtual disk.

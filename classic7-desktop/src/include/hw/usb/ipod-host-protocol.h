@@ -21,27 +21,12 @@
  *     READ_SETUP_DMA is replaced by READ_NATIVE_SETUP, which only reads back
  *     the 8-byte window the FIRMWARE itself selected in DOEPDMA0.
  *
- * THREE-LAYER SEPARATION (unchanged in meaning)
- *
- *   SYNTHETIC      Fixture process, synthetic RAM, firmware stand-in MMIO.
- *                  Never present in native mode.
- *
- *   STAGED BYTES   OBSERVE returns only bytes the controller staged through
- *                  its own in-stage DMA read. Always observation_only = true,
- *                  with the stamp provenance captured when the stage was made.
- *                  Data visibility, never a commit and never a completion.
- *
- *   REAL COMPLETION (packet/status completion, distinct from reset input)
- *                  Does not exist in either mode. There is no status/commit
- *                  producer, no ACK, no XFRC or packet-completion IRQ, and no
- *                  packet URB completion/enumeration. Reset input can derive
- *                  USBRST/IRQ in the controller; no packet op reports completion:
- *                  REQUEST_STATUS_COMMIT is answered UNSUPPORTED by design.
- *
- * WHAT A SUCCESSFUL RESPONSE MEANS
- *   A status of OK means "this QEMU-side host command was accepted and executed
- *   against the real owner/bridge/controller objects". It NEVER means that a USB
- *   token was ACKed, that a URB completed, or that a device enumerated.
+ * The synthetic fixture and the original OBSERVE operations cannot
+ * acknowledge packets. Legacy REQUEST_STATUS_COMMIT is unsupported.
+ * In native mode the desktop peer operations below use the controller's
+ * actual endpoint state, DMA and IRQ path. A successful transport reply
+ * does not guarantee USB success. Its payload reports the device result
+ * and the accepted prefix, which can be empty on NAK or partial on STALL.
  *
  * WIRE FORMAT
  *   Every message is a 16-byte little-endian header followed by `length`
@@ -68,7 +53,7 @@
 #define IPOD_HOST_PROTO_VERSION 2u
 
 #define IPOD_HOST_PROTO_HEADER_SIZE   16u
-#define IPOD_HOST_PROTO_MAX_PAYLOAD   (16384u + 32u)
+#define IPOD_HOST_PROTO_MAX_PAYLOAD   (65536u + 32u)
 #define IPOD_HOST_PROTO_MAX_FRAME \
     (IPOD_HOST_PROTO_HEADER_SIZE + IPOD_HOST_PROTO_MAX_PAYLOAD)
 
@@ -141,6 +126,19 @@ typedef enum {
     IPOD_HOST_OP_BUS_RESET_DEASSERT = 0x15,
     /* 0x20 */ IPOD_HOST_OP_SUBMIT_BULK_OUT = 0x20,      /* UNSUPPORTED */
     /* 0x21 */ IPOD_HOST_OP_REQUEST_STATUS_COMMIT = 0x21, /* UNSUPPORTED */
+    /* Desktop transport. See native_batch.inc for lease and packet checks. */
+    IPOD_HOST_OP_PEER_SETUP = 0x30,
+    IPOD_HOST_OP_PEER_POLL = 0x31,
+    IPOD_HOST_OP_PEER_ACK = 0x32,
+    IPOD_HOST_OP_PEER_STATUS = 0x33,
+    IPOD_HOST_OP_BULK_OUT = 0x34,
+    IPOD_HOST_OP_BULK_IN = 0x35,
+    IPOD_HOST_OP_BULK_ACK = 0x36,
+    IPOD_HOST_OP_LINK_SNAPSHOT = 0x37,
+    IPOD_HOST_OP_RESET_PULSE = 0x38,
+    IPOD_HOST_OP_EP_SNAPSHOT = 0x3a,
+    IPOD_HOST_OP_BATCH_OUT = 0x3b,
+    IPOD_HOST_OP_BATCH_IN = 0x3c,
 } ipod_host_op_t;
 
 /* Capability / feature bits reported by HELLO. */
@@ -165,8 +163,11 @@ enum {
     IPOD_HOST_CAP_NATIVE_CONTROLLER = 1u << 6,
     /* Native v2 reset edge ingress only; no HCD/chirp/ACK/enumeration claim. */
     IPOD_HOST_CAP_BUS_RESET_EVENTS = 1u << 7,
-    /* Native OUT transport batching; every token still uses real DMA gates. */
+    IPOD_HOST_CAP_NATIVE_PEER = 1u << 8,
+    /* Transport batching still exercises the controller for each packet. */
     IPOD_HOST_CAP_BULK_OUT_BATCH = 1u << 9,
+    IPOD_HOST_CAP_BULK_IN_BATCH = 1u << 10,
+    IPOD_HOST_CAP_BATCH_64K = 1u << 11,
 };
 
 /* Outcome of SUBMIT_SETUP, derived from the owner/bridge/controller result. */

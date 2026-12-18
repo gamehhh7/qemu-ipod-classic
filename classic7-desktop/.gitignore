@@ -1,13 +1,24 @@
-# Source checkpoint only. Keep private runtime data and generated output local.
-bin/
-backup/
-userdata/
-runs/
-logs/
+# Only source, tests and release documentation are public.
+/paths.local.json
+/SHA256SUMS
+/engine/
+/bin/
+/userdata/
+/history/
+/runs/
+/logs/
+/backup/
+/acceptance/
+/display-test/
+/rfb-display-test/
+/references/
+/storage-tests/
 **/__pycache__/
+.ruff_cache/
 *.pyc
-*.exe
+*.lnk
 *.obj
+*.exe
 *.dll
 *.sqlite3*
 *.img
@@ -15,3 +26,5 @@ logs/
 *.mp3
 *.bin
 *.zip
+*.log
+*.jsonl

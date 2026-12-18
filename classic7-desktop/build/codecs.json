@@ -1,0 +1,8 @@
+{
+  "sdk_sha256": "5f36b370522683c6a62b5308fae56ac490aba905b73cc308ec3ed50cd05089b1",
+  "dlls": {
+    "avcodec-63.dll": "bf93be8d3b2ba08dfb375eac5ff77c0c48b7dc126fe4cd42289a323ebcdf78fe",
+    "avutil-61.dll": "a0ec4b6cb7dc51eef93294c14e6a40620570334580fe840b4ff015794491ad5b",
+    "swresample-7.dll": "4793175b770cef4e43bd7bd9de19c71f536c3d4ab7c94a0b17c2d408d31d962b"
+  }
+}

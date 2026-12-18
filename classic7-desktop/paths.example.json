@@ -1,0 +1,8 @@
+{
+  "runtime": "D:/Classic7/playback-runtime",
+  "payload": "D:/Classic7/revb204.payload.bin",
+  "seed": "D:/Classic7/readonly.img",
+  "mingw": "D:/msys64/mingw64",
+  "qemu_build": "D:/Classic7/qemu-build",
+  "qemu_source": "D:/Classic7/qemu"
+}

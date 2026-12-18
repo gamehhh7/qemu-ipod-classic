@@ -1,101 +1,306 @@
-"""Persistent sector COW. Original media is always opened 'rb'.
+"""ATA sector overlay. The base image is read-only, with one writer per overlay.
 
-An exclusive process lock prevents two emulator instances from writing one disk.
-SQLite WAL/FULL transactions commit each successful ATA command atomically.
-This is virtual-media persistence, NOT a USB device or Windows disk bridge.
+The FC1307 router describes a contiguous read before requesting individual
+sectors. Fetch those rows together, but only for the life of this transaction.
 """
+
+import hashlib
+import json
+import msvcrt
+import os
+import sqlite3
+import sys
 from collections.abc import MutableMapping
 from pathlib import Path
-import hashlib,json,msvcrt,os,sqlite3
-from qemu_fc1307_backend import FileBackedStore
+
+from project_paths import use_bridge
+from wal_checkpoint import Checkpointer
+
+use_bridge()
+from qemu_fc1307_backend import FileBackedStore  # noqa: E402
+
+SECTOR = 512
+ZERO = bytes(SECTOR)
+MAX_PREFETCH = 256
+
+
+def sector_count(db):
+    """Read the exact count without keeping the full overlay mapped.
+
+    SQLite on 64-bit Windows otherwise reads every B-tree page with a
+    separate system call. The map is file-backed, bounded and used only for
+    this query. Restore the connection's previous setting before ATA I/O.
+    No extra index, trigger or stale count cache is stored on the user disk.
+    """
+    sql = "SELECT count(*) FROM sectors"
+    if sys.maxsize <= 2**32:
+        return db.execute(sql).fetchone()[0]
+    setting = db.execute("PRAGMA mmap_size").fetchone()
+    if not setting:  # e.g. an in-memory database or SQLite without mmap
+        return db.execute(sql).fetchone()[0]
+    try:
+        db.execute("PRAGMA mmap_size=2147418112").fetchone()
+        return db.execute(sql).fetchone()[0]
+    finally:
+        db.execute(f"PRAGMA mmap_size={int(setting[0])}").fetchone()
+
 
 class SectorMap(MutableMapping):
-    def __init__(self,db,capacity):
-        self.db=db;self.capacity=capacity
-        self.count=db.execute('SELECT count(*) FROM sectors').fetchone()[0]
-    def __getitem__(self,lba):
-        row=self.db.execute('SELECT data FROM sectors WHERE lba=?',(lba,)).fetchone()
-        if row is None:raise KeyError(lba)
-        return row[0]
-    def __setitem__(self,lba,data):
-        if type(lba) is not int or not 0<=lba<self.capacity or len(data)!=512:
-            raise ValueError('sector outside virtual disk / wrong length')
-        inserted=self.db.execute('INSERT OR IGNORE INTO sectors(lba,data) VALUES(?,?)',(lba,bytes(data))).rowcount
-        if inserted:self.count+=1
-        else:self.db.execute('UPDATE sectors SET data=? WHERE lba=?',(bytes(data),lba))
-    def __delitem__(self,lba):raise TypeError('overlay sector deletion is not a guest disk operation')
-    def __contains__(self,lba):
-        return type(lba) is int and self.db.execute('SELECT 1 FROM sectors WHERE lba=?',(lba,)).fetchone() is not None
-    def __len__(self):return self.count
-    def __iter__(self):return iter([x[0] for x in self.db.execute('SELECT lba FROM sectors ORDER BY lba')])
+    def __init__(self, db, capacity):
+        self.db = db
+        self.capacity = capacity
+        self.count = sector_count(db)
+        self.invalidate()
+
+    def invalidate(self):
+        self.first = self.stop = 0
+        self.rows = {}
+
+    def prefetch(self, first, count):
+        # Never speculate past a request, a transaction, or the disk boundary.
+        self.invalidate()
+        if not self.db.in_transaction or count <= 1 or not 0 <= first < self.capacity:
+            return
+        stop = min(first + min(count, MAX_PREFETCH), self.capacity)
+        rows = self.db.execute(
+            "SELECT lba, data FROM sectors WHERE lba >= ? AND lba < ?", (first, stop)
+        )
+        self.rows = dict(rows)
+        self.first, self.stop = first, stop
+
+    def lookup(self, lba):
+        if self.first <= lba < self.stop:
+            return self.rows.get(lba)
+        row = self.db.execute("SELECT data FROM sectors WHERE lba=?", (lba,)).fetchone()
+        return row[0] if row else None
+
+    def __getitem__(self, lba):
+        data = self.lookup(lba)
+        if data is None:
+            raise KeyError(lba)
+        return data
+
+    def __setitem__(self, lba, data):
+        if type(lba) is not int or not 0 <= lba < self.capacity or len(data) != SECTOR:
+            raise ValueError("sector outside virtual disk / wrong length")
+        if self.first <= lba < self.stop:
+            self.invalidate()
+        # ON CONFLICT(lba) must not swallow unrelated constraint failures.
+        inserted = self.db.execute(
+            "INSERT INTO sectors(lba,data) VALUES(?,?) ON CONFLICT(lba) DO NOTHING",
+            (lba, bytes(data)),
+        ).rowcount
+        if inserted:
+            self.count += 1
+        else:
+            self.db.execute("UPDATE sectors SET data=? WHERE lba=?", (bytes(data), lba))
+
+    def __delitem__(self, lba):
+        raise TypeError("overlay sector deletion is not a guest disk operation")
+
+    def __contains__(self, lba):
+        if type(lba) is not int:
+            return False
+        if self.first <= lba < self.stop:
+            return lba in self.rows
+        return self.db.execute("SELECT 1 FROM sectors WHERE lba=?", (lba,)).fetchone() is not None
+
+    def __len__(self):
+        return self.count
+
+    def __iter__(self):
+        return (x[0] for x in self.db.execute("SELECT lba FROM sectors ORDER BY lba"))
+
 
 class PersistentStore(FileBackedStore):
-    def __init__(self,image_path,sector_size=512,overlay=None):
-        self.db=None;self.lock_file=None;self.closed=False
-        super().__init__(image_path,sector_size)
-        self.base_image_sectors=self.image_sectors;self.virtual_media=None
+    def __init__(
+        self, image_path, sector_size=SECTOR, overlay=None, *, initialize=False, geometry=None
+    ):
+        self.db = self.lock_file = None
+        self.closed = False
+        self.checkpoints = None
+        self.virtual_media = None
+        self._saved_count = None
         try:
-            if self.sector_size!=512:raise ValueError('only 512-byte virtual sectors supported')
-            config=os.environ.get('CLASSIC7_VIRTUAL_DISK_JSON')
+            if sector_size != SECTOR:
+                raise ValueError("only 512-byte virtual sectors supported")
+            super().__init__(image_path, sector_size)
+            self.base_image_sectors = self.image_sectors
+            config = geometry or os.environ.get("CLASSIC7_VIRTUAL_DISK_JSON")
             if config:
-                self.virtual_media=json.loads(Path(config).read_text(encoding='utf-8'))
-                n=self.virtual_media['virtual_sectors_512'];start=self.virtual_media['zero_from_sector_512']
-                if type(n) is not int or type(start) is not int or not 0<start<self.base_image_sectors<=n<=0x0fffffff:
-                    raise ValueError('invalid dedicated virtual disk geometry')
-                self.image_sectors=n
-            overlay=Path(overlay or os.environ['CLASSIC7_OVERLAY']).absolute()
-            if overlay.suffix!='.sqlite3' or overlay.resolve()==Path(image_path).resolve():raise ValueError('separate sqlite3 overlay required')
-            if self.virtual_media and not overlay.is_file():
-                raise FileNotFoundError('Configured virtual disk is missing; refusing to create a replacement: '+str(overlay))
-            overlay.parent.mkdir(parents=True,exist_ok=True)
-            self.lock_file=open(str(overlay)+'.lock','a+b');self.lock_file.seek(0)
-            if self.lock_file.read(1)==b'':self.lock_file.write(b'0');self.lock_file.flush()
-            self.lock_file.seek(0);msvcrt.locking(self.lock_file.fileno(),msvcrt.LK_NBLCK,1)
-            self.db=sqlite3.connect(overlay,timeout=5,isolation_level=None)
-            self.db.execute('PRAGMA journal_mode=WAL');self.db.execute('PRAGMA synchronous=FULL')
-            self.db.execute('CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL)')
-            self.db.execute('CREATE TABLE IF NOT EXISTS sectors(lba INTEGER PRIMARY KEY CHECK(lba>=0),data BLOB NOT NULL CHECK(length(data)=512))')
-            self._file.seek(0);head=self._file.read(512);self._file.seek(max(0,self.image_size-512));tail=self._file.read(512)
-            base_identity={'format':1,'path':os.path.normcase(self.image_path),'size':self.image_size,'sector':512,'head_tail_sha256':hashlib.sha256(head+tail).hexdigest()}
-            if self.virtual_media:base_identity.update(virtual_sectors_512=self.image_sectors,zero_from_sector_512=self.virtual_media['zero_from_sector_512'])
-            identity=json.dumps(base_identity,sort_keys=True)
-            saved=self.db.execute("SELECT value FROM metadata WHERE key='base'").fetchone()
-            if saved is not None and saved[0]!=identity:raise ValueError('overlay belongs to a different base image')
-            self.db.execute("INSERT OR IGNORE INTO metadata(key,value) VALUES('base',?)",(identity,))
-            if self.db.execute('SELECT 1 FROM sectors WHERE lba>=? LIMIT 1',(self.image_sectors,)).fetchone():raise ValueError('overlay contains out-of-capacity sectors')
-            self._cow=SectorMap(self.db,self.image_sectors);self.overlay=str(overlay)
+                self._configure_geometry(Path(config))
+            path = Path(overlay or os.environ["CLASSIC7_OVERLAY"]).absolute()
+            if path.suffix != ".sqlite3" or path.resolve() == Path(image_path).resolve():
+                raise ValueError("separate sqlite3 overlay required")
+            self._open_overlay(path, initialize)
+            self.overlay = str(path)
         except BaseException:
-            self.close();raise
-    def begin(self):
-        self.db.execute('BEGIN IMMEDIATE');self._count_before_transaction=self._cow.count
-    def _read_sector(self,lba):
-        if type(lba) is not int or lba<0:raise ValueError('invalid virtual sector')
-        # One lookup replaces membership + membership + payload queries.
-        # No cache can survive rollback or hide another committed sector.
-        row=self.db.execute('SELECT data FROM sectors WHERE lba=?',(lba,)).fetchone()
-        if row is not None:self._stats['cow_reads']+=1;return row[0]
-        if (self.virtual_media and self.virtual_media['zero_from_sector_512']<=lba<self.image_sectors) or lba>=self.base_image_sectors:
-            self._stats['sparse_zero_reads']+=1;return bytes(512)
-        self._stats['base_reads']+=1;self._file.seek(lba*512);return self._file.read(512)
-    def get(self,lba,default=None):
-        return self._read_sector(lba) if type(lba) is int and 0<=lba<self.image_sectors else default
-    def __getitem__(self,lba):
-        if type(lba) is not int or not 0<=lba<self.image_sectors:raise KeyError(lba)
-        return self._read_sector(lba)
-    def __len__(self):return self.image_sectors
-    def commit(self):self.db.execute('COMMIT')
-    def rollback(self):
-        self.db.execute('ROLLBACK');self._cow.count=self._count_before_transaction
-    def to_dict(self):
-        d=super().to_dict();d.update(overlay=self.overlay,persistent=True,note='base opened rb; writes in persistent SQLite WAL FULL COW; no Windows USB bridge claim');return d
-    def close(self):
-        if self.closed:return
-        self.closed=True
-        if self.db is not None:
-            try:self.db.close()
-            finally:self.db=None
-        if self.lock_file is not None:
-            try:self.lock_file.close()
-            finally:self.lock_file=None
-        if getattr(self,'_file',None):self._file.close()
+            self.close()
+            raise
 
+    def _configure_geometry(self, path):
+        media = json.loads(path.read_text(encoding="utf-8-sig"))
+        size, start = media["virtual_sectors_512"], media["zero_from_sector_512"]
+        if (
+            type(size) is not int
+            or type(start) is not int
+            or not 0 < start < self.base_image_sectors <= size <= 0x0FFFFFFF
+        ):
+            raise ValueError("invalid dedicated virtual disk geometry")
+        self.image_sectors = size
+        self.virtual_media = media
+
+    def _identity(self):
+        self._file.seek(0)
+        head = self._file.read(SECTOR)
+        self._file.seek(max(0, self.image_size - SECTOR))
+        tail = self._file.read(SECTOR)
+        identity = {
+            "format": 1,
+            "path": os.path.normcase(self.image_path),
+            "size": self.image_size,
+            "sector": SECTOR,
+            "head_tail_sha256": hashlib.sha256(head + tail).hexdigest(),
+        }
+        if self.virtual_media:
+            identity.update(
+                virtual_sectors_512=self.image_sectors,
+                zero_from_sector_512=self.virtual_media["zero_from_sector_512"],
+            )
+        return json.dumps(identity, sort_keys=True)
+
+    def _open_overlay(self, path, initialize):
+        required = self.virtual_media is not None and not initialize
+        if required and not path.is_file():
+            raise FileNotFoundError(f"Configured disk missing, refusing to replace it: {path}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.lock_file = open(str(path) + ".lock", "a+b")
+        # An empty lock file can be locked beyond EOF on Windows. Write the
+        # sentinel only while the byte is ours, including first-time creation.
+        self.lock_file.seek(0)
+        msvcrt.locking(self.lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+        if not os.fstat(self.lock_file.fileno()).st_size:
+            self.lock_file.write(b"0")
+            self.lock_file.flush()
+        if initialize and path.exists():
+            raise FileExistsError(f"Refusing to reinitialize {path}")
+        existing = path.exists()
+        mode = "rw" if required or existing else "rwc"
+        self.db = db = sqlite3.connect(
+            path.as_uri() + "?mode=" + mode, uri=True, timeout=5, isolation_level=None
+        )
+        identity = self._identity()
+        if existing or required:
+            # A missing/malformed database must never silently become a new disk.
+            try:
+                saved = db.execute("SELECT value FROM metadata WHERE key='base'").fetchone()
+                outside = db.execute(
+                    "SELECT 1 FROM sectors WHERE lba>=? LIMIT 1", (self.image_sectors,)
+                ).fetchone()
+            except sqlite3.DatabaseError as exc:
+                raise ValueError(f"Invalid overlay {path}") from exc
+            if not saved or saved[0] != identity:
+                raise ValueError("overlay belongs to a different base image")
+            if outside:
+                raise ValueError("overlay contains out-of-capacity sectors")
+        if db.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
+            raise OSError("overlay requires SQLite WAL")
+        db.execute("PRAGMA synchronous=FULL")
+        if not existing:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL)")
+            db.execute(
+                "CREATE TABLE sectors(lba INTEGER PRIMARY KEY CHECK(lba>=0),"
+                "data BLOB NOT NULL CHECK(length(data)=512))"
+            )
+            db.execute("INSERT INTO metadata(key,value) VALUES('base',?)", (identity,))
+            db.execute("COMMIT")
+        self._cow = SectorMap(db, self.image_sectors)
+
+    def enable_checkpoints(self):
+        if self.checkpoints is None:
+            try:
+                self.checkpoints = Checkpointer(Path(self.overlay), self.db)
+            except (OSError, RuntimeError, sqlite3.Error) as exc:
+                # SQLite's own synchronous checkpoint policy remains active.
+                print(f"Using SQLite automatic checkpoints: {exc}", file=sys.stderr, flush=True)
+
+    def begin(self):
+        self.db.execute("BEGIN IMMEDIATE")
+        self._saved_count = self._cow.count
+
+    def commit(self):
+        self.db.execute("COMMIT")
+        if self.checkpoints is not None:
+            self.checkpoints.committed(self.db.total_changes)
+        self._cow.invalidate()
+        self._saved_count = None
+
+    def rollback(self):
+        try:
+            # SQLite can roll back automatically on an I/O or full-disk error.
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
+        finally:
+            self._cow.invalidate()
+            if self._saved_count is not None:
+                self._cow.count = self._saved_count
+            self._saved_count = None
+
+    def _read_sector(self, lba):
+        if type(lba) is not int or not 0 <= lba < self.image_sectors:
+            raise ValueError("invalid virtual sector")
+        data = self._cow.lookup(lba)
+        if data is not None:
+            self._stats["cow_reads"] += 1
+            return data
+        if self.virtual_media and self.virtual_media["zero_from_sector_512"] <= lba:
+            self._stats["sparse_zero_reads"] += 1
+            return ZERO
+        self._file.seek(lba * SECTOR)
+        data = self._file.read(SECTOR)
+        if len(data) != SECTOR:
+            raise OSError("short read from base image")
+        self._stats["base_reads"] += 1
+        return data
+
+    def get(self, lba, default=None):
+        if type(lba) is not int or not 0 <= lba < self.image_sectors:
+            return default
+        return self._read_sector(lba)
+
+    def __getitem__(self, lba):
+        if type(lba) is not int or not 0 <= lba < self.image_sectors:
+            raise KeyError(lba)
+        return self._read_sector(lba)
+
+    def __len__(self):
+        return self.image_sectors
+
+    def to_dict(self):
+        info = super().to_dict()
+        info.update(
+            overlay=self.overlay,
+            persistent=True,
+            note="Read-only base, persistent SQLite WAL FULL overlay",
+        )
+        return info
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            try:
+                if self.checkpoints is not None:
+                    self.checkpoints.close()
+            finally:
+                if self.db is not None:
+                    self.db.close()
+        finally:
+            try:
+                if self.lock_file is not None:
+                    self.lock_file.close()
+            finally:
+                if getattr(self, "_file", None):
+                    self._file.close()

@@ -39,6 +39,9 @@ struct IPodClassicUSBState {
     bool desktop_sdis_seen; /* appended; preexisting offsets unchanged */
     IPodNativeBulk bulk; /* ephemeral appended metadata */
     bool root_port_reset; /* appended lease metadata, default legacy downstream */
+    /* Optional scheduling hint. BQL only, cleared with the owning batch. */
+    void (*bulk_arm_notify)(void *opaque, unsigned ep, bool in);
+    void *bulk_arm_opaque;
 };
 /* Internal transport contract only: no runtime backend/ACK producer is attached.
  * Backend callbacks must hold a QOM reference, run under BQL and be cancelled/

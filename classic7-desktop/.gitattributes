@@ -1,0 +1,2 @@
+# Preserve the exact upstream and overlay bytes used by SOURCE-SHA256SUMS.
+* -text
