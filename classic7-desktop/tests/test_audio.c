@@ -103,6 +103,7 @@ int main(void)
     check(32000, 32000, 1);
     check(48000, 44117, 1);
     check(44100, 44100, 1);
+    assert(c7_aac_decode(NULL, sizeof(cpe), 44100, 44100, 2, pcm, sizeof(pcm)) < 0);
     assert(c7_aac_decode(cpe, 0, 44100, 44100, 2, pcm, sizeof(pcm)) < 0);
     assert(c7_aac_decode(cpe, sizeof(cpe), 12345, 44100, 2, pcm, sizeof(pcm)) < 0);
     assert(c7_aac_decode(cpe, sizeof(cpe), 44100, 44100, 3, pcm, sizeof(pcm)) < 0);

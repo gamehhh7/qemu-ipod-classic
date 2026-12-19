@@ -66,7 +66,12 @@ def main():
                         )
                     finally:
                         stop()
-                    print("C7_DOCK_OK" if ok else "C7_DOCK_FAILED", flush=True)
+                    reply = "C7_DOCK_OK" if ok else "C7_DOCK_FAILED"
+                    # Older launchers expect a bare status. New ones ignore a
+                    # reply unless it carries their exact attempt identifier.
+                    if "dock_id" in cmd:
+                        reply += " " + cmd["dock_id"]
+                    print(reply, flush=True)
                     continue
                 producer = Producer(folder, port=port, trigger_timeout=90)
                 producer.trace = HostTrace(run / "qemu.log")

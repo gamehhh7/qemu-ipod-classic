@@ -8,6 +8,10 @@ import struct
 
 from controller_ops import Op
 
+# LINK_SNAPSHOT v2. Read the bus flags and virtual time. The receiver,
+# qualification, gate and reset timestamps are checked by the lease owner.
+CADENCE_STATE = struct.Struct("<5I12xQ24x")
+
 
 class HostCadence:
     INTERVAL_NS = 1_000_000
@@ -18,11 +22,9 @@ class HostCadence:
 
     def observe(self, wire):
         status, raw = wire.call(Op.LINK_SNAPSHOT)
-        if status or len(raw) != 64:
+        if status or len(raw) != CADENCE_STATE.size:
             raise RuntimeError("host cadence actual clock snapshot refused")
-        version, vbus, reset, host, dctl, clock, receiver, qualified, now, *_ = struct.unpack(
-            "<8I4Q", raw
-        )
+        version, vbus, reset, host, dctl, now = CADENCE_STATE.unpack(raw)
         if version != 2 or vbus != 1 or reset or host or dctl & 2:
             raise RuntimeError("host cadence actual bus disconnected/reset")
         if self.last_seen is not None and now < self.last_seen:

@@ -69,6 +69,25 @@ class StorageTests(unittest.TestCase):
         s._cow.prefetch(0, 64)
         self.assertFalse(s._cow.rows)
 
+    def test_router_streams_bounded_windows_and_never_reuses_them_after_rollback(self):
+        s = self.store()
+        s.begin()
+        s[MAX_PREFETCH] = b"A" * 512
+        statements = []
+        s.db.set_trace_callback(statements.append)
+        s._cow.prefetch(0, len(s))
+        for lba in range(len(s)):
+            self.assertEqual(lba in s._cow, lba == MAX_PREFETCH)
+            self.assertEqual(s[lba][:1], b"A" if lba == MAX_PREFETCH else b"\0")
+        self.assertEqual(len(statements), 2)
+        self.assertEqual(s._cow.stop - s._cow.first, MAX_PREFETCH)
+        self.assertEqual(len(s._cow), 1)
+        s.rollback()
+        self.assertEqual(len(s._cow), 0)
+        self.assertEqual(s._stats["cow_writes"], 0)
+        self.assertEqual(s._cow.limit, 0)
+        self.assertEqual(s[MAX_PREFETCH][:1], b"\0")
+
     def test_count_restores_mmap_after_success_and_failure(self):
         s = self.store()
         s[5] = b"B" * 512

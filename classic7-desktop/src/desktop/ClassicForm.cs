@@ -56,9 +56,9 @@ sealed partial class ClassicForm : Form
         root = path;
         options = settings;
 #if CLASSIC7_PORTABLE
-        Text = "iPod Classic 7 · R144 Portable";
+        Text = "iPod Classic 7 · R145 Portable";
 #else
-        Text = "iPod Classic 7 · R144";
+        Text = "iPod Classic 7 · R145";
 #endif
         AutoScaleMode = AutoScaleMode.None;
         ClientSize = new Size(528, 820);
@@ -212,8 +212,19 @@ sealed partial class ClassicForm : Form
 
     void PollTick(object sender, EventArgs args)
     {
-        if (engine.Ready)
-            Queue(engine.Poll);
+        // Poll only on an idle input queue. A slow QMP round trip or a
+        // settings save must not accumulate stale polls ahead of key-up.
+        if (engine.Ready && !saving)
+        {
+            lock (inputs)
+            {
+                if (!closing && inputs.Count == 0)
+                {
+                    inputs.Enqueue(engine.Poll);
+                    inputSignal.Set();
+                }
+            }
+        }
         if (
             options.Seconds > 0
             && (

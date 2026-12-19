@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import desktop_host
 from bounded_records import BoundedRecords
 from controller_wire import HEADER, MAGIC, VERSION, Wire
 from host_trace import HostTrace
@@ -26,6 +27,33 @@ class SessionTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
+
+    def test_local_dock_echoes_only_its_request_and_releases_the_session(self):
+        commands = (
+            '{"cable":true,"save_preferences":true,"dock_id":"first"}\n'
+            '{"cable":true,"save_preferences":true,"dock_id":"retry"}\n'
+            '{"cable":true,"save_preferences":true}\n'
+        )
+        output = io.StringIO()
+        owners = [Mock(thread=None) for _ in range(3)]
+        for owner, ok in zip(owners, (True, False, True), strict=True):
+            owner.result = {"status": "qualified_modeled_reset_input_observed" if ok else "failed"}
+        with (
+            patch("sys.stdin", io.StringIO(commands)),
+            patch("sys.stdout", output),
+            patch("sys.argv", ["host", str(self.root), "49150"]),
+            patch("desktop_host.Producer", side_effect=owners),
+            patch("desktop_host.WindowsSession") as windows,
+        ):
+            desktop_host.main()
+        windows.assert_not_called()
+        self.assertEqual(
+            output.getvalue().splitlines(),
+            ["C7_DOCK_OK first", "C7_DOCK_FAILED retry", "C7_DOCK_OK"],
+        )
+        for owner in owners:
+            owner.stop.assert_called_once()
+            owner.journal.sink.close.assert_called_once()
 
     def test_tail_tracks_only_complete_records(self):
         path = self.root / "log"
@@ -116,10 +144,23 @@ class SessionTests(unittest.TestCase):
         ):
             s.open(listener)
             self.assertEqual(s.port, 8)
+            with self.assertRaisesRegex(RuntimeError, "already owns"):
+                s.open(listener)
+            self.assertEqual(s.port, 8)
             s.close()
             s.close()
             self.assertEqual(run.call_count, 2)
             self.assertEqual(run.call_args.args[0][1:], ["detach", "--port", "8"])
+
+    def test_bad_listener_never_executes_the_driver(self):
+        session = WindowsSession(self.root, threading.Event())
+        listener = dict(host="127.0.0.1", busid="1-1", one_import_only=True, port=45117)
+        with patch("subprocess.run") as run:
+            for value in (0, -1, True, 65536, "45117"):
+                with self.assertRaisesRegex(RuntimeError, "non-owned"):
+                    session.open(dict(listener, port=value))
+            session.close()
+            run.assert_not_called()
 
     def test_failed_import_cannot_trigger_detach(self):
         with patch("subprocess.run") as run:

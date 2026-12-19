@@ -3,15 +3,46 @@ using System.Drawing;
 using System.IO;
 using System.Threading.Tasks;
 
+// The same host process handles successive requests. A reply can outlive
+// the 15-second wait, so it is only valid for the attempt that sent it.
+sealed class DockRequest
+{
+    internal readonly string Id = Guid.NewGuid().ToString("N");
+    readonly TaskCompletionSource<bool> result = new TaskCompletionSource<bool>();
+
+    internal string Command()
+    {
+        return "{\"cable\":true,\"save_preferences\":true,\"dock_id\":\"" + Id + "\"}";
+    }
+
+    internal void Reply(string line)
+    {
+        if (line == "C7_DOCK_OK " + Id)
+            result.TrySetResult(true);
+        else if (line == "C7_DOCK_FAILED " + Id)
+            result.TrySetResult(false);
+    }
+
+    internal void Stop()
+    {
+        result.TrySetResult(false);
+    }
+
+    internal bool Wait(int timeout)
+    {
+        return result.Task.Wait(timeout) && result.Task.Result;
+    }
+}
+
 sealed partial class Engine
 {
-    volatile TaskCompletionSource<bool> dock;
+    volatile DockRequest dock;
 
     void OnDockReply(string reply)
     {
         var pending = dock;
-        if (pending != null && (reply == "C7_DOCK_OK" || reply == "C7_DOCK_FAILED"))
-            pending.TrySetResult(reply == "C7_DOCK_OK");
+        if (pending != null)
+            pending.Reply(reply);
     }
 
     public void SavePreferences()
@@ -23,15 +54,17 @@ sealed partial class Engine
             StartHost();
             if (closed || hostInput == null)
                 throw new IOException("无法启动设置保存服务");
-            var pending = new TaskCompletionSource<bool>();
+            var pending = new DockRequest();
             dock = pending;
             try
             {
+                if (closed)
+                    throw new IOException("模拟器已关闭");
                 qmp.Set(PmuPath, "usb-connected", true);
                 if (!Convert.ToBoolean(qmp.Get(PmuPath, "usb-connected")))
                     throw new IOException("未能连接虚拟底座");
-                hostInput.WriteLine("{\"cable\":true,\"save_preferences\":true}");
-                if (!pending.Task.Wait(15000) || !pending.Task.Result)
+                hostInput.WriteLine(pending.Command());
+                if (!pending.Wait(15000))
                     throw new IOException("未确认偏好文件，请回到主菜单后重试");
                 Log("preferences_verified", new { windows = false });
             }
@@ -54,7 +87,14 @@ sealed partial class ClassicForm
 
     void SaveSettings()
     {
-        if (saving || closing || mouseHeld) return;
+        if (saving || closing)
+            return;
+        if (mouseHeld || keys.Active)
+        {
+            notice = "请先松开滚轮和按键，再保存设置";
+            RequestPaint();
+            return;
+        }
         if (!engine.Ready || engine.Usb || engine.Hold)
         {
             notice = "请先进入主菜单，解锁 Hold 并断开 USB";

@@ -375,6 +375,9 @@ sealed partial class Engine : IDisposable
             closed = true;
             Ready = false;
         }
+        var pending = dock;
+        if (pending != null)
+            pending.Stop();
         if (vnc != null)
             Cleanup(vnc.Close);
         if (hostInput != null)

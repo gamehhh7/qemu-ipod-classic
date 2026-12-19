@@ -11,10 +11,10 @@ import zipfile
 from pathlib import Path
 
 import build_engine
+from build_engine import digest
 from native import ENGINE, HERE, ROOT
-from toolchain import digest
 
-NAME = "Classic7-R144-Windows-x64"
+NAME = "Classic7-R145-Windows-x64"
 APP = "iPodClassic7.exe"
 PYTHON_PATHS = "python314.zip\n.\n../../storage\n../../tools\n../../host\n../../host/frontend\n"
 
@@ -92,6 +92,7 @@ def assemble(work, mingw, python, folder):
     copy(HERE / "GUIDE.txt", folder / "使用指南.txt")
     copy(HERE / "FIRMWARE.txt", folder / "firmware/放入固件.txt")
     copy(ROOT / "CHANGELOG.md", folder / "CHANGELOG.md")
+    copy(ROOT / "docs/R145-review.md", folder / "docs/R145-review.md")
     launchers(folder)
 
     cs = sorted((ROOT / "src/desktop").glob("*.cs"))
@@ -196,7 +197,9 @@ def verify(work, folder, mingw, cs):
             "import ata, portable_setup, desktop_host, ssl, sqlite3; assert len(ata.identify(16384)) == 512",
         ]
     )
-    result = subprocess.run([folder / APP, "--prepare-only"], cwd=folder, env=env, timeout=45)
+    result = subprocess.run(
+        [folder / APP, "--prepare-only"], cwd=folder, env=env, timeout=45, check=False
+    )
     report = folder / "startup-error.txt"
     if result.returncode != 11 or not report.is_file() or (folder / "userdata").exists():
         detail = report.read_text("utf-8-sig") if report.exists() else str(result.returncode)
@@ -205,7 +208,9 @@ def verify(work, folder, mingw, cs):
 
 
 def pack(folder, target):
-    files = sorted(f for f in folder.rglob("*") if f.is_file())
+    # The manifest cannot hash itself, even on a second packaging pass.
+    sums = folder / "SHA256SUMS"
+    files = sorted(f for f in folder.rglob("*") if f != sums and f.is_file())
     for path in files:
         rel = path.relative_to(folder)
         if (
@@ -214,7 +219,6 @@ def pack(folder, target):
             or path.suffix.lower() in (".img", ".ipsw", ".sqlite3", ".c7fw", ".bin", ".pyc")
         ):
             raise ValueError(f"Unexpected file in package: {rel}")
-    sums = folder / "SHA256SUMS"
     sums.write_bytes(
         "".join(f"{digest(f)}  {f.relative_to(folder).as_posix()}\n" for f in files).encode("utf-8")
     )

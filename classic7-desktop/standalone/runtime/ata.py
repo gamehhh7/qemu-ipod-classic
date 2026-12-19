@@ -15,7 +15,7 @@ from contextlib import closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "storage"))
-from persistent_store import PersistentStore, SECTOR
+from persistent_store import MAX_TRANSFER, PersistentStore, SECTOR
 
 READ = {0x20, 0x21, 0x24, 0x25, 0x29, 0xC4, 0xC8, 0xC9}
 WRITE = {0x30, 0x31, 0x34, 0x35, 0x39, 0xC5, 0xCA}
@@ -63,29 +63,31 @@ class Session:
 
     def transfer(self, lba, count, data):
         disk = self.disk
+        if data is None:
+            # A single SELECT has its own read snapshot; never take the WAL
+            # writer lock to read a track or encode the response.
+            return response(disk.read_sectors(lba, count))
         disk.begin()
         try:
-            if data is None:
-                disk._cow.prefetch(lba, count)
-                result = response(b"".join(disk[x] for x in range(lba, lba + count)))
-            else:
-                for i in range(count):
-                    disk[lba + i] = data[i * SECTOR : (i + 1) * SECTOR]
-                result = OK
+            disk.write_sectors(lba, count, data)
             disk.commit()
-            return result
+            return OK
         except BaseException:
             disk.rollback()
             raise
 
     def request(self, line):
+        # The grant belongs to exactly the next data phase. Neither a bad
+        # payload nor an intervening taskfile may leave a stale write armed.
+        pending, self.pending = self.pending, None
         if line == b"RESET":
-            self.pending = None
             return RESET
         if line == b"IDENTIFY":
             return self.info
-        parts = line.split()
+        parts = line.split(None, 12)
         if len(parts) != 13 or parts[0] != b"TASKFILE":
+            return ERROR
+        if any(len(x) > 7 or not x.isdigit() for x in parts[1:12]):
             return ERROR
         values = tuple(map(int, parts[1:12]))
         op, feature, raw, *registers, device, length = values
@@ -114,21 +116,25 @@ class Session:
         else:
             count = (raw & 255) or 256
             lba = int.from_bytes(bytes(registers[:3]), "little") | ((device & 15) << 24)
-        if count > 4096 or lba + count > len(self.disk):
+        if count > MAX_TRANSFER or lba + count > len(self.disk):
             return ERROR
         if op in READ:
             return self.transfer(lba, count, None)
         if token == b"-":
-            if self.pending is not None or length not in (0, count * SECTOR):
+            if pending is not None or length not in (0, count * SECTOR):
                 return ERROR
             self.pending = values[:-1]
             return WAIT
-        if self.pending != values[:-1] or length != count * SECTOR:
+        if pending != values[:-1] or length != count * SECTOR:
             return ERROR
-        data = base64.b64decode(token, validate=True)
+        if len(token) != 4 * ((length + 2) // 3):
+            return ERROR
+        try:
+            data = base64.b64decode(token, validate=True)
+        except ValueError:
+            return ERROR
         if len(data) != length:
             return ERROR
-        self.pending = None
         return self.transfer(lba, count, data)
 
 

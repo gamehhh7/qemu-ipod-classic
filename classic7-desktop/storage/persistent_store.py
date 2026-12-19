@@ -18,6 +18,12 @@ from wal_checkpoint import Checkpointer
 SECTOR = 512
 ZERO = bytes(SECTOR)
 MAX_PREFETCH = 256
+# Bound the multi-row UPSERT separately from the read window. Larger SQL
+# statements are slower in the bundled Windows SQLite (see bench_commit.py).
+MAX_WRITE_BATCH = 64
+MAX_TRANSFER = 4096
+READ_RANGE = "SELECT lba, data FROM sectors WHERE lba >= ? AND lba < ? ORDER BY lba"
+UPSERT = " ON CONFLICT(lba) DO UPDATE SET data=excluded.data WHERE data <> excluded.data"
 
 
 def sector_count(db):
@@ -45,11 +51,13 @@ class SectorMap(MutableMapping):
     def __init__(self, db, capacity):
         self.db = db
         self.capacity = capacity
-        self.count = sector_count(db)
+        # Only the 8051 diagnostics need the exact row count. Opening a
+        # portable disk should not scan the user's entire library twice.
+        self.count = None
         self.invalidate()
 
     def invalidate(self):
-        self.first = self.stop = 0
+        self.first = self.stop = self.limit = 0
         self.rows = {}
 
     def prefetch(self, first, count):
@@ -57,15 +65,23 @@ class SectorMap(MutableMapping):
         self.invalidate()
         if not self.db.in_transaction or count <= 1 or not 0 <= first < self.capacity:
             return
-        stop = min(first + min(count, MAX_PREFETCH), self.capacity)
-        rows = self.db.execute(
-            "SELECT lba, data FROM sectors WHERE lba >= ? AND lba < ?", (first, stop)
-        )
-        self.rows = dict(rows)
+        self.limit = min(first + count, self.capacity)
+        self._fill(first)
+
+    def _fill(self, first):
+        stop = min(first + MAX_PREFETCH, self.limit)
+        self.rows = dict(self.db.execute(READ_RANGE, (first, stop)))
         self.first, self.stop = first, stop
 
+    def _cached(self, lba):
+        # Advance only as the router consumes the announced request. Random
+        # lookups outside that range must never start speculative I/O.
+        if lba == self.stop and lba < self.limit:
+            self._fill(lba)
+        return self.first <= lba < self.stop
+
     def lookup(self, lba):
-        if self.first <= lba < self.stop:
+        if self._cached(lba):
             return self.rows.get(lba)
         row = self.db.execute("SELECT data FROM sectors WHERE lba=?", (lba,)).fetchone()
         return row[0] if row else None
@@ -81,15 +97,38 @@ class SectorMap(MutableMapping):
             raise ValueError("sector outside virtual disk / wrong length")
         if self.first <= lba < self.stop:
             self.invalidate()
+        data = bytes(data)
+        if self.count is None:
+            self.db.execute("INSERT INTO sectors(lba,data) VALUES(?,?)" + UPSERT, (lba, data))
+            return
         # ON CONFLICT(lba) must not swallow unrelated constraint failures.
         inserted = self.db.execute(
             "INSERT INTO sectors(lba,data) VALUES(?,?) ON CONFLICT(lba) DO NOTHING",
-            (lba, bytes(data)),
+            (lba, data),
         ).rowcount
         if inserted:
             self.count += 1
         else:
-            self.db.execute("UPDATE sectors SET data=? WHERE lba=?", (bytes(data), lba))
+            self.db.execute("UPDATE sectors SET data=? WHERE lba=? AND data<>?", (data, lba, data))
+
+    def write_range(self, first, data):
+        # Caller holds one write transaction across all bounded batches.
+        self.invalidate()
+        stop = first + len(data) // SECTOR
+        if self.count is not None:
+            replaced = self.db.execute(
+                "SELECT count(*) FROM sectors WHERE lba >= ? AND lba < ?", (first, stop)
+            ).fetchone()[0]
+        for start in range(first, stop, MAX_WRITE_BATCH):
+            n = min(stop - start, MAX_WRITE_BATCH)
+            args = []
+            for lba in range(start, start + n):
+                offset = (lba - first) * SECTOR
+                args.extend((lba, data[offset : offset + SECTOR]))
+            values = ",".join(["(?,?)"] * n)
+            self.db.execute("INSERT INTO sectors(lba,data) VALUES " + values + UPSERT, args)
+        if self.count is not None:
+            self.count += stop - first - replaced
 
     def __delitem__(self, lba):
         raise TypeError("overlay sector deletion is not a guest disk operation")
@@ -97,11 +136,13 @@ class SectorMap(MutableMapping):
     def __contains__(self, lba):
         if type(lba) is not int:
             return False
-        if self.first <= lba < self.stop:
+        if self._cached(lba):
             return lba in self.rows
         return self.db.execute("SELECT 1 FROM sectors WHERE lba=?", (lba,)).fetchone() is not None
 
     def __len__(self):
+        if self.count is None:
+            self.count = sector_count(self.db)
         return self.count
 
     def __iter__(self):
@@ -118,7 +159,7 @@ class PersistentStore:
         self.closed = False
         self.checkpoints = None
         self.virtual_media = None
-        self._saved_count = None
+        self._saved_state = None
         try:
             if sector_size != SECTOR:
                 raise ValueError("only 512-byte virtual sectors supported")
@@ -244,14 +285,14 @@ class PersistentStore:
 
     def begin(self):
         self.db.execute("BEGIN IMMEDIATE")
-        self._saved_count = self._cow.count
+        self._saved_state = self._cow.count, self._stats["cow_writes"]
 
     def commit(self):
         self.db.execute("COMMIT")
+        self._cow.invalidate()
+        self._saved_state = None
         if self.checkpoints is not None:
             self.checkpoints.committed(self.db.total_changes)
-        self._cow.invalidate()
-        self._saved_count = None
 
     def rollback(self):
         try:
@@ -260,9 +301,65 @@ class PersistentStore:
                 self.db.execute("ROLLBACK")
         finally:
             self._cow.invalidate()
-            if self._saved_count is not None:
-                self._cow.count = self._saved_count
-            self._saved_count = None
+            if self._saved_state is not None:
+                self._cow.count, self._stats["cow_writes"] = self._saved_state
+            self._saved_state = None
+
+    def _check_range(self, first, count):
+        if (
+            type(first) is not int
+            or type(count) is not int
+            or not 1 <= count <= MAX_TRANSFER
+            or not 0 <= first <= self.image_sectors - count
+        ):
+            raise ValueError("invalid virtual sector range")
+
+    def _read_gap(self, first, stop):
+        # The sparse data partition replaces (and may extend past) the seed.
+        end = self.virtual_media["zero_from_sector_512"] if self.virtual_media else stop
+        n = max(0, min(end, stop) - first)
+        data = b""
+        if n:
+            self._file.seek(first * SECTOR)
+            data = self._file.read(n * SECTOR)
+            if len(data) != n * SECTOR:
+                raise OSError("short read from base image")
+            self._stats["base_reads"] += n
+        zeros = stop - first - n
+        self._stats["sparse_zero_reads"] += zeros
+        return data + bytes(zeros * SECTOR)
+
+    def read_sectors(self, first, count):
+        """One SQLite snapshot plus immutable base/zero gaps, in LBA order."""
+        self._check_range(first, count)
+        if count == 1:
+            return self._read_sector(first)
+        stop = first + count
+        rows = self.db.execute(READ_RANGE, (first, stop)).fetchall()
+        if not rows:
+            return self._read_gap(first, stop)
+        self._stats["cow_reads"] += len(rows)
+        if len(rows) == count:
+            return b"".join(data for _, data in rows)
+        parts = []
+        cursor = first
+        for lba, data in rows:
+            if cursor < lba:
+                parts.append(self._read_gap(cursor, lba))
+            parts.append(data)
+            cursor = lba + 1
+        if cursor < stop:
+            parts.append(self._read_gap(cursor, stop))
+        return b"".join(parts)
+
+    def write_sectors(self, first, count, data):
+        self._check_range(first, count)
+        if not isinstance(data, (bytes, bytearray)) or len(data) != count * SECTOR:
+            raise ValueError("wrong length for sector range")
+        if not self.db.in_transaction:
+            raise RuntimeError("sector batch requires a transaction")
+        self._cow.write_range(first, data)
+        self._stats["cow_writes"] += count
 
     def _read_sector(self, lba):
         if type(lba) is not int or not 0 <= lba < self.image_sectors:

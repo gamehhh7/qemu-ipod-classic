@@ -10,6 +10,11 @@ sealed class ClassicKeys
     readonly HashSet<Keys> down = new HashSet<Keys>();
     int levels;
 
+    public bool Active
+    {
+        get { return levels != 0; }
+    }
+
     public static int Button(Keys code)
     {
         switch (code)

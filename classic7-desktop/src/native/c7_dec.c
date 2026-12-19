@@ -134,7 +134,7 @@ int c7_aac_decode(const uint8_t *data, size_t len, int hz, int target_hz, int ch
                                 22050, 16000, 12000, 11025, 8000,  7350};
     unsigned index = 0;
     int n, config;
-    if (channels < 1 || channels > 2 || !len || len > 4096 || target_hz < 8000 ||
+    if (!data || channels < 1 || channels > 2 || !len || len > 4096 || target_hz < 8000 ||
         target_hz > 96000 || !pcm) {
         return -1;
     }
@@ -302,7 +302,7 @@ struct C7AvcCore {
 
 void c7_avc_free(C7AvcCore **ctx)
 {
-    if (*ctx) {
+    if (ctx && *ctx) {
         release_decoder(&(*ctx)->h);
         free(*ctx);
         *ctx = NULL;
@@ -347,7 +347,6 @@ static void se(C7AvcCore *s, int v)
 
 static int end_nal(C7AvcCore *s, uint8_t header, int stop)
 {
-    unsigned zeros = 0;
     size_t n;
     if (stop) {
         bit(s, 1);
@@ -359,15 +358,32 @@ static int end_nal(C7AvcCore *s, uint8_t header, int stop)
     memcpy(s->au + s->len, "\0\0\0\1", 4);
     s->len += 4;
     s->au[s->len++] = header;
-    for (size_t i = 0; i < n; i++) {
-        uint8_t c = s->rbsp[i];
-        if (zeros == 2 && c <= 3) {
-            s->au[s->len++] = 3;
-            zeros = 0;
+    /* Rebuilt I_PCM references are mostly unescaped pixel runs. Only a
+     * pair of zeros followed by 00..03 requires insertion. An emitted 03
+     * resets the run, so the next candidate can start two bytes later. */
+    const uint8_t *start = s->rbsp, *end = start + n, *p = start;
+    uint8_t *out = s->au + s->len;
+    while (end - p >= 3) {
+        p = memchr(p, 0, end - p - 2);
+        if (!p) {
+            break;
         }
-        s->au[s->len++] = c;
-        zeros = c ? 0 : zeros + 1;
+        if (p[1] || p[2] > 3) {
+            p += 2;
+            continue;
+        }
+        memcpy(out, start, p - start);
+        out += p - start;
+        do {
+            *out++ = 0;
+            *out++ = 0;
+            *out++ = 3;
+            p += 2;
+        } while (end - p >= 3 && !p[0] && !p[1] && p[2] <= 3);
+        start = p;
     }
+    memcpy(out, start, end - start);
+    s->len = (out - s->au) + (end - start);
     s->bits = 0;
     return 0;
 }
@@ -510,14 +526,16 @@ static int load_reference(C7AvcCore *s, const C7AvcRequest *j, unsigned frame)
             if (s->bits / 8 + 384 > sizeof(s->rbsp)) {
                 return -1;
             }
+            uint8_t *out = s->rbsp + s->bits / 8;
             for (unsigned c = 0; c < 3; c++) {
                 unsigned m = c ? 8 : 16, pitch = j->cols * m;
                 const uint8_t *p = j->ref[idx][c] + my * m * pitch + mx * m;
-                for (unsigned y = 0; y < m; y++, p += pitch) {
-                    memcpy(s->rbsp + s->bits / 8, p, m);
-                    s->bits += m * 8;
+                for (unsigned y = 0; y < m; y++) {
+                    memcpy(out, p + y * pitch, m);
+                    out += m;
                 }
             }
+            s->bits += 384 * 8;
         }
     }
     if (end_nal(s, frame ? 0x41 : 0x65, 1) || decode_block(&s->h, s->au, (int)s->len) < 0) {
@@ -559,13 +577,21 @@ static int append_body(C7AvcCore *s, const C7AvcSlice *a)
         bit(s, a->data[pos >> 3] >> (7 - (pos & 7)));
         pos++;
     }
-    while (pos + 8 <= end) {
-        const uint8_t *p = a->data + (pos >> 3);
-        unsigned shift = pos & 7;
-        s->rbsp[s->bits >> 3] = shift ? (p[0] << shift) | (p[1] >> (8 - shift)) : p[0];
-        s->bits += 8;
-        pos += 8;
+    /* Alignment is normally preserved by align_slices(). Copy the bulk
+     * directly and shift only genuinely misaligned bodies. */
+    size_t bytes = (end - pos) / 8;
+    const uint8_t *src = a->data + (pos >> 3);
+    uint8_t *dst = s->rbsp + (s->bits >> 3);
+    unsigned shift = pos & 7;
+    if (!shift) {
+        memcpy(dst, src, bytes);
+    } else {
+        for (size_t i = 0; i < bytes; i++) {
+            dst[i] = (src[i] << shift) | (src[i + 1] >> (8 - shift));
+        }
     }
+    pos += bytes * 8;
+    s->bits += bytes * 8;
     while (pos < end) {
         bit(s, a->data[pos >> 3] >> (7 - (pos & 7)));
         pos++;
@@ -575,12 +601,23 @@ static int append_body(C7AvcCore *s, const C7AvcSlice *a)
 
 int c7_avc_run(C7AvcCore **ctx, const C7AvcRequest *j)
 {
-    C7AvcCore *s = *ctx;
     unsigned first = 0;
-    if (!j->cols || j->cols > 64 || !j->rows || j->rows > 64 || j->cols * j->rows > C7_AVC_MAX_MB ||
+    if (!ctx || !j || !j->cols || j->cols > 64 || !j->rows || j->rows > 64 ||
+        j->cols * j->rows > C7_AVC_MAX_MB ||
         !j->slices || j->slices > C7_AVC_SLICES || j->refs > C7_AVC_REFS) {
         return -1;
     }
+    for (unsigned c = 0; c < 3; c++) {
+        if (!j->out[c]) {
+            return -1;
+        }
+        for (unsigned i = 0; i < j->refs; i++) {
+            if (!j->ref[i][c]) {
+                return -1;
+            }
+        }
+    }
+    C7AvcCore *s = *ctx;
     if (!s) {
         *ctx = s = calloc(1, sizeof(*s));
         if (!s || init_decoder(&s->h, AV_CODEC_ID_H264, NULL, 0)) {

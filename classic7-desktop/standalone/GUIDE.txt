@@ -1,9 +1,9 @@
-﻿iPod Classic 7 桌面模拟器  |  R144  |  Windows x64
+iPod Classic 7 桌面模拟器  |  R145  |  Windows x64
 ================================================
 
 快速开始
 
-1. 将 Classic7-R144-Windows-x64.zip 完整解压到可写的本地目录，例如 D:\Classic7。
+1. 将 Classic7-R145-Windows-x64.zip 完整解压到可写的本地目录，例如 D:\Classic7。
    不要在压缩包里直接运行。需要 Windows 10/11 x64 和 .NET Framework 4.8。
 2. 将自己的 Classic7-2.0.4.c7fw 放入 firmware 文件夹。已有这一个文件就可离线运行。
 3. 双击 iPodClassic7.exe。首次启动会校验固件、生成虚拟设备身份和 8 GiB 空白 FAT32 盘。
@@ -89,9 +89,9 @@ https://github.com/vadimgrn/usbip-win2/releases
 已有磁盘无法打开    检查有无第二个实例、磁盘写入权限、剩余空间及所有 userdata 文件，先备份再操作。
 闪退或黑屏          完整解压，检查安全软件隔离记录，查看 startup-error.txt 和 runs 中最近一次
                     的 events.jsonl、backend.log、qemu.log。不要从不明网站单独下载 DLL。
-重新编译            下载完整源码 ZIP，解压后双击根目录的 Build-Classic7.cmd。
+重新编译            在 R145 完整源码根目录双击 Build-Classic7.cmd。
                     源码入口、依赖清单及可选离线缓存见 classic7-desktop/README.md。
 
-项目与发布页
+项目与 R145 下载
 https://github.com/gamehhh7/qemu-ipod-classic/tree/classic7-desktop
-https://github.com/gamehhh7/qemu-ipod-classic/releases/tag/classic7-r144
+https://github.com/gamehhh7/qemu-ipod-classic/releases/tag/classic7-r145

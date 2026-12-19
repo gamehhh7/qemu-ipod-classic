@@ -1,12 +1,14 @@
-# iPod Classic 7 桌面版 · R144
+# iPod Classic 7 桌面版 · R145
 
 Windows 10/11 x64 · S5L8702 · iPod Classic 35.2.0.4（revB）
 
+本版修复便携磁盘异常写入、设置保存误报和重复连接 USB 的问题，优化视频处理与磁盘读取。详细数据见 [R145 审查记录](docs/R145-review.md)。
+
 | 我想做什么 | 从哪里开始 |
 | --- | --- |
-| 直接运行 | 下载 [Classic7-R144-Windows-x64.zip](https://github.com/gamehhh7/qemu-ipod-classic/releases/download/classic7-r144/Classic7-R144-Windows-x64.zip)，完整解压，放入自己的固件，双击 `iPodClassic7.exe` |
-| 从源码编译 | 下载 [R144 完整源码 ZIP](https://github.com/gamehhh7/qemu-ipod-classic/archive/refs/tags/classic7-r144.zip)，完整解压，双击仓库根目录的 `Build-Classic7.cmd` |
-| 查看详细步骤 | [中文使用指南](standalone/GUIDE.txt) · [更新记录](CHANGELOG.md) · [本版验证](R144-20261219.md) · [发布页](https://github.com/gamehhh7/qemu-ipod-classic/releases/tag/classic7-r144) |
+| 直接运行 | 下载 [Classic7-R145-Windows-x64.zip](https://github.com/gamehhh7/qemu-ipod-classic/releases/download/classic7-r145/Classic7-R145-Windows-x64.zip)，完整解压，放入自己的固件，双击 `iPodClassic7.exe` |
+| 从源码编译 | 下载 [R145 完整源码 ZIP](https://github.com/gamehhh7/qemu-ipod-classic/archive/refs/tags/classic7-r145.zip)，完整解压，双击仓库根目录的 `Build-Classic7.cmd` |
+| 查看详细步骤 | [中文使用指南](standalone/GUIDE.txt) · [更新记录](CHANGELOG.md) · [R145 测试](docs/R145-review.md) · [R144 验证](R144-20261219.md) · [R145 发布页](https://github.com/gamehhh7/qemu-ipod-classic/releases/tag/classic7-r145) |
 
 ## 准备固件
 
@@ -36,12 +38,14 @@ Windows 10/11 x64 · S5L8702 · iPod Classic 35.2.0.4（revB）
 
 ## 源码一键编译
 
+从旧版升级时，请把完整源码解压到新目录。已有本地改动请先备份。
+
 要求 Windows 10/11 x64 和 .NET Framework 4.8。第一次编译需要网络及约 2 GiB 可用空间。建议解压到简短的英文路径，例如 `D:\C7`。请保留整棵仓库，单独复制 `classic7-desktop` 子目录会缺少 QEMU 源文件。
 
 1. 双击根目录的 `Build-Classic7.cmd`，或双击本目录的 `Build.cmd`。
 2. 脚本按 [dependencies.json](standalone/dependencies.json) 下载并校验 Windows 嵌入式 Python、MinGW64 和 [构建输入包](https://github.com/gamehhh7/qemu-ipod-classic/releases/download/classic7-r144/Classic7-win64-build-inputs-r144.zip)。编译工具缓存在 `%LOCALAPPDATA%\Classic7\build`，无需管理员权限或全局安装。构建输入包包含生成的 C 源码、表、配置头和 FFmpeg 开发文件及动态库。
 3. 从源码编译 1,523 个 QEMU 基础单元、25 个桌面模块和 WinForms 启动器，运行音视频、USB、输入、窗口以及无固件启动检测。
-4. 输出在 `classic7-desktop\dist\Classic7-R144-Windows-x64.zip`。第一次还会生成同名解压目录。再次编译只更新 ZIP，保留已有解压目录。使用最新 ZIP 时请另选空目录。
+4. 当前源码的输出在 `classic7-desktop\dist\Classic7-R145-Windows-x64.zip`。第一次还会生成同名解压目录。再次编译只更新 ZIP，保留已有解压目录。使用最新 ZIP 时请另选空目录。
 
 从本目录运行可选的命令行构建。使用离线模式前，需在同一缓存中成功准备过所有依赖。
 

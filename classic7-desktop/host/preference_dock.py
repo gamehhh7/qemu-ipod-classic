@@ -21,17 +21,20 @@ def configure(walk, identity):
     # The device saves its own settings after configuration, before handing
     # the volume to the host. There is no SCSI request or host-side FAT write.
     time.sleep(1.5)
-    sys.path.insert(0, str(ROOT / "tools"))
+    tools = str(ROOT / "tools")
+    if tools not in sys.path:
+        sys.path.insert(0, tools)
     from inspect_virtual_volume import inspect
 
     folder = ROOT / "userdata"
     base = Path(os.environ.get("CLASSIC7_DOCK_SEED", folder / "system/seed.img"))
-    for _ in range(4):
+    for attempt in range(4):
+        if attempt:
+            time.sleep(0.5)
         snapshot = inspect(folder, base, {}, only=PREFERENCES)
         if any(
             row["size"] > 0 and row["path"].casefold() == PREFERENCES.casefold()
             for row in snapshot["files"]
         ):
             return {"configuration": value, "preferences_present": True, "windows": False}
-        time.sleep(0.5)
     raise OSError("No saved Preferences file")

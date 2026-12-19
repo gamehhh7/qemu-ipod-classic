@@ -20,7 +20,7 @@ SRC = ROOT / "src"
 TESTS = ROOT / "tests"
 sys.path[:0] = [str(BUILD), str(ROOT / "storage")]
 from project_paths import configured_path
-from qemu import commands, linker_file
+from qemu import DISPLAY_FLAGS, commands, linker_file
 
 from run_tests import run_tests
 
@@ -83,14 +83,17 @@ def launcher_command():
 def test_binaries(cc, temp, run, cs):
     sdk = temp / "codec-sdk"
     native = SRC / "native"
-    for name in ("audio", "avc", "dsound", "display", "budget"):
+    for name in ("audio", "avc", "bitstream", "dsound", "display", "budget"):
         exe = temp / f"test-{name}.exe"
         cmd = [cc, "-Wall", "-O2", f"-I{native}", TESTS / f"test_{name}.c"]
-        if name in {"avc", "audio"}:
+        if name == "display":
+            cmd.extend(DISPLAY_FLAGS)
+        if name in {"avc", "audio", "bitstream"}:
+            if name != "bitstream":  # The bitstream test includes the static codec helpers.
+                cmd.append(native / "c7_dec.c")
             cmd.extend(
                 [
                     f"-I{sdk / 'include'}",
-                    native / "c7_dec.c",
                     f"-L{sdk / 'lib'}",
                     "-lavcodec",
                     "-lswresample",
@@ -195,9 +198,13 @@ def stage(dest, ffmpeg_prefix=None, jobs=4, skip_runtime_tests=False):
 
 
 if __name__ == "__main__":
-    default = Path("K:/CodexResources") / datetime.date.today().isoformat() / "classic7-build"
+    # No fixed drive requirement. stage() refuses to merge with an old build.
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    default = Path(tempfile.gettempdir()) / f"classic7-build-{stamp}"
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage", type=Path, default=default)
+    parser.add_argument(
+        "--stage", type=Path, default=default, help="New output directory (default under TEMP)"
+    )
     parser.add_argument("--ffmpeg-prefix", type=Path)
     parser.add_argument("--jobs", type=int, default=4, choices=range(1, 17))
     parser.add_argument(

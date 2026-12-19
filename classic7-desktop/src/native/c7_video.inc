@@ -53,7 +53,24 @@ static void c7_integer_row(uint16_t *dst, const C7DispPlane a[3], unsigned width
         return;
     }
     unsigned below = (y & 1) && y < ey ? cp : 0;
-    for (unsigned x = 0; x < width; ++x) {
+    unsigned x = 0;
+    if (step == 1 && !(sx & 1) && sx < ex) {
+        /* Each luma pair shares one chroma column. Keep the vertical
+         * sums unrounded until horizontal interpolation is complete. The
+         * edge and any clamped pixels use the ordinary sampler below. */
+        unsigned pairs = MIN(width / 2, (ex - sx) / 2);
+        for (unsigned i = 0; i < pairs; ++i) {
+            unsigned col = (sx >> 1) + i;
+            unsigned u0 = u[col] + u[col + below], v0 = v[col] + v[col + below];
+            unsigned u1 = u[col + 1] + u[col + 1 + below];
+            unsigned v1 = v[col + 1] + v[col + 1 + below];
+            dst[2 * i] = c7_yuv565(luma[sx + 2 * i], (u0 + 1) >> 1, (v0 + 1) >> 1);
+            dst[2 * i + 1] = c7_yuv565(luma[sx + 2 * i + 1], (u0 + u1 + 2) >> 2,
+                                       (v0 + v1 + 2) >> 2);
+        }
+        x = 2 * pairs;
+    }
+    for (; x < width; ++x) {
         unsigned ix = MIN(sx + x * step, ex);
         unsigned cx = ix >> 1;
         unsigned right = (ix & 1) && ix < ex;
@@ -97,7 +114,7 @@ static bool c7_sample_video(IPodClassicDispState *s, uint16_t *fb, unsigned widt
     }
     dw = MIN(dw, width - dx);
     dh = MIN(dh, height - dy);
-    if (!(mode & 0x100)) {
+    if (!(mode & 0x100) && (dw != width || dh != height)) {
         memset(fb, 0, width * height * sizeof(*fb));
     }
     for (unsigned y = 0; y < dh; y++) {

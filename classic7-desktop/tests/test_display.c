@@ -134,6 +134,38 @@ static void compare_video_rows(void)
     }
     puts("YUV PASS: integer sampling equals the fractional reference for 379440 pixels");
 }
+static void clipped_layer_tests(void)
+{
+    /* Exercise partial tiles, unaligned reads, and predicate changes within
+     * a single scan line. Compare the guard pixels on both sides as well. */
+    uint8_t src[320 * 4 + 3];
+    uint16_t dst[322], expected[322];
+    for (unsigned offset = 0; offset <= 3; ++offset) {
+        for (unsigned i = 0; i < 320; ++i) {
+            uint8_t *px = src + offset + 4 * i;
+            px[0] = i * 13;
+            px[1] = i * 17;
+            px[2] = i * 19;
+            px[3] = i < 32 ? 0 : i < 64 ? 255 : i - 64;
+        }
+        for (unsigned w = 1; w <= 320; ++w) {
+            for (unsigned i = 0; i < 322; ++i) {
+                dst[i] = expected[i] = 0x5f13 ^ (i * 173);
+            }
+            for (unsigned i = 0; i < w; ++i) {
+                const uint8_t *px = src + offset + 4 * i;
+                unsigned a = px[3], b = 255 - a, d = expected[i + 1];
+                expected[i + 1] = disp_rgb565((px[2] * a + (d >> 11) * 8 * b) / 255,
+                                               (px[1] * a + ((d >> 5) & 63) * 4 * b) / 255,
+                                               (px[0] * a + (d & 31) * 8 * b) / 255);
+            }
+            c7_layer_row(dst + 1, src + offset, w, 4, true);
+            assert(!memcmp(dst, expected, sizeof(dst)));
+        }
+    }
+    puts("LCD: all widths 1..320, unaligned mixed/opaque/transparent tiles and guard pixels OK");
+}
+
 static void layer_tests(void)
 {
     /* Independent reference for every alpha value and both visible formats. */
@@ -184,6 +216,7 @@ static void layer_tests(void)
 int main(void)
 {
     layer_tests();
+    clipped_layer_tests();
     compare_video_rows();
     regs();
     color(235, 128, 128);

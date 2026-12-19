@@ -1,8 +1,8 @@
 /* RGB565 and straight-alpha BGRA scanout for the Classic LCD.
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
-static void c7_layer_row(uint16_t *dst, const uint8_t *src, unsigned pixels,
-                         unsigned bytes_per_pixel, bool alpha)
+static inline void c7_layer_run(uint16_t *dst, const uint8_t *src, unsigned pixels,
+                                unsigned bytes_per_pixel, bool alpha)
 {
     if (bytes_per_pixel == 2) {
 #if G_BYTE_ORDER == G_LITTLE_ENDIAN
@@ -22,13 +22,6 @@ static void c7_layer_row(uint16_t *dst, const uint8_t *src, unsigned pixels,
     }
     for (unsigned x = 0; x < pixels; ++x, src += 4) {
         unsigned a = src[3];
-        if (!a) {
-            continue;
-        }
-        if (a == 255) {
-            dst[x] = disp_rgb565(src[2], src[1], src[0]);
-            continue;
-        }
         uint16_t d = dst[x];
         unsigned dr = (d >> 8) & 0xf8;
         unsigned dg = (d >> 3) & 0xfc;
@@ -36,6 +29,34 @@ static void c7_layer_row(uint16_t *dst, const uint8_t *src, unsigned pixels,
         dst[x] = disp_rgb565((src[2] * a + dr * (255 - a)) / 255,
                              (src[1] * a + dg * (255 - a)) / 255,
                              (src[0] * a + db * (255 - a)) / 255);
+    }
+}
+
+static void c7_layer_row(uint16_t *dst, const uint8_t *src, unsigned pixels,
+                         unsigned bytes_per_pixel, bool alpha)
+{
+    if (!alpha || bytes_per_pixel != 4) {
+        c7_layer_run(dst, src, pixels, bytes_per_pixel, false);
+        return;
+    }
+    /* Skip transparent stretches of the UI; fully opaque tiles need only
+     * conversion. Mixed tiles and clipped tails retain exact /255 blending. */
+    enum { TILE = 32 };
+    while (pixels >= TILE) {
+        unsigned any = 0, all = 255;
+        for (unsigned i = 3; i < TILE * 4; i += 4) {
+            any |= src[i];
+            all &= src[i];
+        }
+        if (any) {
+            c7_layer_run(dst, src, TILE, 4, all != 255);
+        }
+        dst += TILE;
+        src += TILE * 4;
+        pixels -= TILE;
+    }
+    if (pixels) {
+        c7_layer_run(dst, src, pixels, 4, true);
     }
 }
 

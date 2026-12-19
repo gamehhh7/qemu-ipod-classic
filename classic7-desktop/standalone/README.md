@@ -1,6 +1,6 @@
 # Standalone Windows x64 build
 
-Use the entire source archive from the [release](https://github.com/gamehhh7/qemu-ipod-classic/releases/tag/classic7-r144). Launch `Build-Classic7.cmd` at the repository root, or run `Build.cmd` one level above this directory. Do not move the desktop subtree away from QEMU. A short local path is recommended on machines without Windows long-path support.
+Download the complete [R145 source archive](https://github.com/gamehhh7/qemu-ipod-classic/archive/refs/tags/classic7-r145.zip). Launch `Build-Classic7.cmd` at the repository root, or run `Build.cmd` one level above this directory. Do not move the desktop subtree away from QEMU. A short local path is recommended on machines without Windows long-path support.
 
 The build runs in user space. The bootstrap verifies the embedded Python distribution with SHA-256 before execution. The Python builder verifies the pinned packages, unpacks an isolated compiler, builds the ARM target and WinForms application, runs smoke tests, and writes an allow-listed ZIP. Windows x64 with .NET Framework 4.8 is required. No administrative install is performed.
 

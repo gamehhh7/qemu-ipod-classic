@@ -162,8 +162,7 @@ def require_virtual(proof, expected_guid=None, require_disk=False):
         or not usb["ude_parent_proven"]
         or root["instance"] not in usb["parent_chain"]
         or not usb["instance"].startswith(prefix)
-        or expected_guid
-        and usb["instance"] != prefix + expected_guid.upper()
+        or (expected_guid and usb["instance"] != prefix + expected_guid.upper())
     ):
         raise RuntimeError("Unexpected virtual USB identity")
     if require_disk:

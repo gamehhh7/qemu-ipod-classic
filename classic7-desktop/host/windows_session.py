@@ -23,6 +23,7 @@ class WindowsSession:
         argv = [str(self.cli), *args]
         proc = subprocess.run(
             argv,
+            check=False,  # Record the exit code before classifying attach/detach errors.
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -50,10 +51,14 @@ class WindowsSession:
         with self.lock:
             if self.closed or self.stop.is_set():
                 return
+            if self.port is not None:
+                raise RuntimeError("USB session already owns a Windows port")
             if (
                 listener["host"] != "127.0.0.1"
                 or listener["busid"] != "1-1"
-                or not listener["one_import_only"]
+                or listener["one_import_only"] is not True
+                or type(listener["port"]) is not int
+                or not 1 <= listener["port"] <= 65535
             ):
                 raise RuntimeError("Refusing non-owned USB export")
             if not self.cli.exists():
@@ -73,7 +78,7 @@ class WindowsSession:
                 "WINDOWS-ATTACH.json",
                 20,
             )
-            if result["exit"] or not re.fullmatch(r"\d+", result["stdout"].strip()):
+            if result["exit"] or not re.fullmatch(r"[0-9]{1,3}", result["stdout"].strip()):
                 raise RuntimeError("Windows import failed; no automatic retry: " + result["stderr"])
             self.port = int(result["stdout"].strip())
             if not 1 <= self.port <= 255:

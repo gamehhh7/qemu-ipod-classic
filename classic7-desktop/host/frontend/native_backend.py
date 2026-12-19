@@ -27,6 +27,9 @@ from controller_ops import Op
 from usbip_codec import GuestExport, bulk_endpoints
 from windows_timing import precise_wait
 
+# EP_SNAPSHOT v1, identity at bytes 0..11 and endpoint IRQ at 24..27.
+ENDPOINT_IRQ = struct.Struct("<3I12xI20x")
+
 
 @dataclass(frozen=True)
 class Completion:
@@ -268,11 +271,9 @@ class NativeBackend:
             st, raw = self.wire.call(
                 Op.EP_SNAPSHOT, self.prefix + struct.pack("<II", ep, direction)
             )
-            if st or len(raw) != 48:
+            if st or len(raw) != ENDPOINT_IRQ.size:
                 raise RuntimeError("endpoint snapshot envelope")
-            version, actual_ep, actual_dir, ctl, tsiz, dma, irq, gint, gen, vns = struct.unpack(
-                "<8I2Q", raw
-            )
+            version, actual_ep, actual_dir, irq = ENDPOINT_IRQ.unpack(raw)
             if (version, actual_ep, actual_dir) != (1, ep, direction):
                 raise RuntimeError("endpoint snapshot identity")
             if not irq & 1:

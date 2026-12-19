@@ -122,10 +122,17 @@ def flags(group, src, qemu, mingw, sdk):
     return [*FLAGS, *args]
 
 
+# Enable GCC's costed vector loops with scalar tails only for the compositor.
+# Keep the baseline x64 instruction set and all other targets' flags unchanged.
+DISPLAY_FLAGS = ("-fvect-cost-model=dynamic",)
+
+
 def commands(src, qemu, mingw, temp):
     cc = mingw / "bin/cc.exe"
     for source, name, group in TARGETS:
         args = flags(group, src, qemu, mingw, temp / "codec-sdk")
+        if name == "disp":
+            args.extend(DISPLAY_FLAGS)
         # Keep staged build paths out of diagnostics and the shipped PE.
         args.extend(
             [

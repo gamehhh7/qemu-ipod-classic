@@ -1,11 +1,15 @@
 """Temporary fixtures for both manifests, including unexpected files."""
 
+import hashlib
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / "standalone")]
+import package
 import verify_delivery as release
 
 
@@ -34,6 +38,28 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(release.verify(self.root, True), n)
         with self.assertRaises(OSError):
             release.verify(self.root)
+
+    def test_repeated_package_has_one_current_manifest(self):
+        folder = self.root / "portable"
+        folder.mkdir()
+        target = self.root / "portable.zip"
+        for content in (b"original", b"updated"):
+            (folder / "payload.txt").write_bytes(content)
+            package.pack(folder, target)
+            with zipfile.ZipFile(target) as archive:
+                prefix = package.NAME + "/"
+                self.assertEqual(
+                    archive.namelist(), [prefix + "payload.txt", prefix + "SHA256SUMS"]
+                )
+                self.assertEqual(archive.read(prefix + "payload.txt"), content)
+                expected = hashlib.sha256(content).hexdigest() + "  payload.txt\n"
+                self.assertEqual(archive.read(prefix + "SHA256SUMS").decode(), expected)
+        saved = target.read_bytes()
+        (folder / "userdata").mkdir()
+        (folder / "userdata/private.txt").touch()
+        with self.assertRaisesRegex(ValueError, "Unexpected file"):
+            package.pack(folder, target)
+        self.assertEqual(target.read_bytes(), saved)
 
     def test_malicious_and_duplicate_manifest_entries(self):
         manifest = self.root / release.INSTALL_SUMS

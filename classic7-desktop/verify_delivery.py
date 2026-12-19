@@ -1,4 +1,4 @@
-"""Verify the R144 source and development installation without opening firmware, user data or USB."""
+"""Verify the R145 source and development installation without opening firmware, user data or USB."""
 
 import argparse
 import hashlib
@@ -121,5 +121,5 @@ if __name__ == "__main__":
     try:
         count = verify(ROOT, args.source)
     except (OSError, ValueError) as exc:
-        parser.exit(1, f"R144 verification failed: {exc}\n")
-    print(f"R144 {'source' if args.source else 'installation'} verified, {count} files")
+        parser.exit(1, f"R145 verification failed: {exc}\n")
+    print(f"R145 {'source' if args.source else 'installation'} verified, {count} files")

@@ -32,6 +32,7 @@ class Tests(unittest.TestCase):
             j.add("request", payload="x" * 1000)
         rows, s = j.snapshot()
         self.assertLessEqual(len(f.getvalue().encode()), 100)
+        self.assertEqual(len(rows), 100)
         self.assertEqual(s["stream_dropped"], 100)
         self.assertEqual(s["total_records"], 100)
 

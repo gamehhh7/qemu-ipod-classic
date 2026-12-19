@@ -1,7 +1,8 @@
-Classic 7 Desktop R144 | Windows x64
+Classic 7 Desktop R145 | Windows x64
+R145 uses the verified R144 build inputs.
 Source and build instructions
-https://github.com/gamehhh7/qemu-ipod-classic/tree/classic7-r144
-https://github.com/gamehhh7/qemu-ipod-classic/releases/tag/classic7-r144
+https://github.com/gamehhh7/qemu-ipod-classic/tree/classic7-r145
+https://github.com/gamehhh7/qemu-ipod-classic/releases/tag/classic7-r145
 
 QEMU 8.2.0 and Classic 7 changes: see COPYING and COPYING.LIB, and individual
 source file licenses. The matching build-inputs ZIP contains generated C sources,

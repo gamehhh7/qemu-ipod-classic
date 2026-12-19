@@ -27,7 +27,7 @@ import firmware
 import portable_setup
 import preference_dock
 from create_windows_disk import create
-from persistent_store import PersistentStore
+from persistent_store import MAX_TRANSFER, MAX_WRITE_BATCH, SECTOR, PersistentStore
 
 
 class PortableTests(unittest.TestCase):
@@ -82,6 +82,116 @@ class PortableTests(unittest.TestCase):
         with self.open_disk() as disk:
             self.assertEqual(disk[1] + disk[2], data)
             self.assertNotEqual(self.base.read_bytes()[512:1536], data)
+
+    def test_rejected_or_interrupted_write_needs_a_new_header(self):
+        header = b"TASKFILE 202 0 1 1 0 0 0 0 0 64 512 "
+        payload = base64.b64encode(b"X" * SECTOR)
+        write = header + payload
+        with self.open_disk() as disk:
+            session = ata.Session(disk)
+            for interruption in (
+                header + b"AAAA",
+                header + b"!" * len(payload),
+                write.replace(b" 1 1 ", b" 1 2 "),
+                b"TASKFILE invalid",
+                b"IDENTIFY",
+                b"RESET",
+                b"TASKFILE 200 0 1 1 0 0 0 0 0 64 0 -",
+            ):
+                self.assertEqual(session.request(header + b"-"), ata.WAIT)
+                session.request(interruption)
+                self.assertEqual(session.request(write), ata.ERROR)
+                self.assertEqual(len(disk._cow), 0)
+            self.assertEqual(session.request(header + b"-"), ata.WAIT)
+            self.assertEqual(session.request(write), ata.OK)
+            self.assertEqual(session.request(write), ata.ERROR)
+
+    def test_mixed_range_is_one_snapshot_and_preserves_sparse_boundary(self):
+        geometry = self.root / "geometry.json"
+        geometry.write_text(json.dumps({"virtual_sectors_512": 1152, "zero_from_sector_512": 47}))
+        base = self.base.read_bytes()
+        with closing(
+            PersistentStore(self.base, overlay=self.overlay, geometry=geometry, initialize=True)
+        ) as disk:
+            session = ata.Session(disk)
+            patches = {1: b"A", 46: b"B", 48: b"C", 512: b"D", 1023: b"E"}
+            for lba, value in patches.items():
+                disk[lba] = value * SECTOR
+            expected = b"".join(disk[i] for i in range(1024))
+            self.assertEqual(expected[47 * SECTOR : 48 * SECTOR], bytes(SECTOR))
+            self.assertEqual(expected[:SECTOR], base[:SECTOR])
+            statements = []
+            disk.db.set_trace_callback(statements.append)
+            result = session.transfer(0, 1024, None)
+            disk.db.set_trace_callback(None)
+            self.assertEqual(base64.b64decode(result.split()[-1]), expected)
+            self.assertEqual(len(statements), 1)
+            self.assertTrue(statements[0].startswith("SELECT "))
+            self.assertFalse(disk.db.in_transaction)
+            self.assertEqual(disk.read_sectors(1024, 128), bytes(128 * SECTOR))
+
+    def test_range_writes_are_atomic_and_restore_cached_and_lazy_counts(self):
+        count = 4 * MAX_WRITE_BATCH + 7
+        self.base.write_bytes(bytes((count + 1) * SECTOR))
+        with self.open_disk() as disk:
+            session = ata.Session(disk)
+            data = b"A" * (count * SECTOR)
+            self.assertIsNone(disk._cow.count)
+            disk.db.execute(
+                f"CREATE TRIGGER stop BEFORE INSERT ON sectors WHEN NEW.lba={count - 1} "
+                "BEGIN SELECT RAISE(ABORT,'injected late fault'); END"
+            )
+            for eager in (False, True):
+                if eager:
+                    self.assertEqual(len(disk._cow), 0)
+                with self.assertRaises(sqlite3.IntegrityError):
+                    session.transfer(0, count, data)
+                self.assertFalse(disk.db.in_transaction)
+                self.assertEqual(disk._cow.count, 0 if eager else None)
+                self.assertEqual(disk._stats["cow_writes"], 0)
+                self.assertEqual(disk.read_sectors(0, count), bytes(len(data)))
+            disk.db.execute("DROP TRIGGER stop")
+            sql = []
+            disk.db.set_trace_callback(sql.append)
+            self.assertEqual(session.transfer(0, count, data), ata.OK)
+            disk.db.set_trace_callback(None)
+            statements = [text.split()[0] for text in sql]
+            self.assertEqual(statements.count("INSERT"), 5)
+            self.assertEqual(statements.count("BEGIN"), 1)
+            self.assertEqual(statements.count("COMMIT"), 1)
+            self.assertEqual(len(disk._cow), count)
+            changes = disk.db.total_changes
+            self.assertEqual(session.transfer(0, count, data), ata.OK)
+            self.assertEqual(disk.db.total_changes, changes)
+            self.assertEqual(session.transfer(1, count, b"B" * len(data)), ata.OK)
+            self.assertEqual(len(disk._cow), count + 1)
+            self.assertEqual(disk[0], b"A" * SECTOR)
+        with self.open_disk() as disk:
+            self.assertIsNone(disk._cow.count)
+            self.assertEqual(disk.read_sectors(1, count), b"B" * len(data))
+            self.assertEqual(len(disk._cow), count + 1)
+
+    def test_invalid_extent_never_changes_media(self):
+        with self.open_disk() as disk:
+            session = ata.Session(disk)
+            for first, count in (
+                (-1, 1),
+                (1, 0),
+                (0, -1),
+                (63, 2),
+                (True, 1),
+                (0, MAX_TRANSFER + 1),
+            ):
+                with self.assertRaises(ValueError):
+                    disk.read_sectors(first, count)
+                with self.assertRaises(ValueError):
+                    session.transfer(first, count, b"X" * SECTOR)
+                self.assertFalse(disk.db.in_transaction)
+            with self.assertRaises(ValueError):
+                session.transfer(0, 1, b"X" * (SECTOR + 1))
+            with self.assertRaises(RuntimeError):
+                disk.write_sectors(0, 1, bytes(SECTOR))
+            self.assertEqual(len(disk._cow), 0)
 
     def test_failed_second_sector_rolls_back_first(self):
         with self.open_disk() as disk:
