@@ -1003,6 +1003,10 @@ static void ipod_classic_machine_init(MachineState *machine)
                                qdev_get_gpio_in(pmu_split, 0));
     qdev_connect_gpio_out_named(DEVICE(pmu),"warm-standby",0,
                                 qemu_allocate_irq(ipod_classic_warm_power,nms,0));
+    /* Host sound gate only. The PMU interrupt still reaches the guest on
+     * nIRQ and firmware controls the tone, dismissal and snooze schedule. */
+    qdev_connect_gpio_out_named(DEVICE(pmu), "alarm-gate", 0,
+                               qdev_get_gpio_in_named(DEVICE(nms->timer), "alarm-gate", 0));
 
     /*
      * The click wheel at 0x3C200000, and with it the keyboard. This is what

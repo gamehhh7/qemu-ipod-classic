@@ -252,6 +252,10 @@ sealed partial class Engine
         );
         var qi = Info(exe, args);
         qi.EnvironmentVariables["CLASSIC7_AUDIO_SYNC"] = "1";
+        qi.EnvironmentVariables["CLASSIC7_PIEZO"] = "1";
+        qi.EnvironmentVariables["CLASSIC7_ALARM_204"] =
+            Environment.GetEnvironmentVariable("CLASSIC7_RAW_RTC") == "1" ? "0" : "1";
+        qi.EnvironmentVariables["CLASSIC7_RTC_BACKUP"] = ReadRtcBackup();
         qi.EnvironmentVariables["FC1307_BACKEND"] = "1";
         qi.EnvironmentVariables["FC1307_IPC_ADDR"] = "127.0.0.1:" + ipcPort;
         if (diagnostics)

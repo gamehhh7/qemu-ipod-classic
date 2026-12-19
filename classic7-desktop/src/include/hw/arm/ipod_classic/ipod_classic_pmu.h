@@ -129,9 +129,11 @@ struct IPodClassicPMUState {
     bool wrote_data;
     QEMUTimer *rtc_timer;
     int64_t rtc_epoch, rtc_base_ns;
+    int64_t rtc_user_deadline;
     uint8_t rtc_weekday_offset;
     bool rtc_initialized, rtc_writing, rtc_alarm_match;
     qemu_irq warm_standby_out;
+    qemu_irq alarm_gate;
     bool warm_standby;
 };
 

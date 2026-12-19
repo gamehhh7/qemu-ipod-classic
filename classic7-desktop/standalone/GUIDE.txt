@@ -1,9 +1,9 @@
-iPod Classic 7 桌面模拟器  |  R145  |  Windows x64
+iPod Classic 7 桌面模拟器  |  R146  |  Windows x64
 ================================================
 
 快速开始
 
-1. 将 Classic7-R145-Windows-x64.zip 完整解压到可写的本地目录，例如 D:\Classic7。
+1. 将 Classic7-R146-Windows-x64.zip 完整解压到可写的本地目录，例如 D:\Classic7。
    不要在压缩包里直接运行。需要 Windows 10/11 x64 和 .NET Framework 4.8。
 2. 将自己的 Classic7-2.0.4.c7fw 放入 firmware 文件夹。已有这一个文件就可离线运行。
 3. 双击 iPodClassic7.exe。首次启动会校验固件、生成虚拟设备身份和 8 GiB 空白 FAT32 盘。
@@ -82,16 +82,35 @@ https://github.com/vadimgrn/usbip-win2/releases
 单独复制音乐文件通常不会更新 iPod 曲库索引。同步程序若要求抹掉、恢复或格式化，请取消并先检查配置。
 写入结束后，先在 Windows 中安全弹出虚拟 iPod，再从模拟器断开 USB。传输中请勿强制退出。
 
-四、常见问题
+四、闹钟和蜂鸣器
+
+1. 在「设置 → 日期与时间」核对日期、时区和时间。旧盘里可能留有以前手动设置的偏移。
+2. 进入「附加功能 → 闹铃提醒 → 建立闹铃提醒」。打开闹铃，选好日期、时间和重复周期。临近午夜时请核对日期，新闹钟默认时间可能已经是第二天。
+3. 在「声音 → 铃声」里选择「嘟嘟声」或自定义曲名，按中心键确认。用 MENU 返回闹铃列表核对。要在重开后保留设置，可回到主菜单按 Ctrl+S，等模拟底座断开、重新出现主菜单再退出。
+4. 保持电脑唤醒、模拟器运行，Windows 当前播放设备和模拟器音量可听。响铃时转动滚轮选择「退出」或「小睡」，按中心键确认。Hold 锁定时先解锁。关闭程序后没有后台闹钟。
+
+自定义铃声　在 Windows 挂载的虚拟 iPod 上，打开隐藏文件夹 iPod_Control\Tones。把单音旋律保存为 Chime.tone，放入这个目录。保留默认文件。安全弹出虚拟盘、断开 USB 后再查看铃声列表。若仍显示旧列表，正常关闭模拟器并重开。
+
+Chime
+523 160
+0 40
+659 200
+784 360
+
+第一行是显示名，其余每行是频率（Hz）与时长（毫秒）。两个整数用空格分开，0 Hz 表示休止。建议英文短名称、ASCII 和 LF 换行，注意扩展名不要变成 .tone.txt。MIDI 需要先提取单音轨，把音高转换为频率、拍数按速度表换算到毫秒。普通音乐文件可以通过固件的「播放列表」选项使用。
+
+「设置 → 按键音」控制滚轮和按键反馈，关闭它仍可使用闹钟。固件 2.0.4 的用户闹钟有一分钟附加延时。默认按菜单时间响铃，需要保留固件的原始计时行为时可设置环境变量 CLASSIC7_RAW_RTC=1 再启动。
+
+五、常见问题
 
 提示缺少 OSOS       只有 IPSW 无法启动，请回到第一节核对固件类型。
 下载失败            从 Apple 地址手动保存，核对文件名和校验值。坏的同名下载不会被自动覆盖。
 已有磁盘无法打开    检查有无第二个实例、磁盘写入权限、剩余空间及所有 userdata 文件，先备份再操作。
 闪退或黑屏          完整解压，检查安全软件隔离记录，查看 startup-error.txt 和 runs 中最近一次
                     的 events.jsonl、backend.log、qemu.log。不要从不明网站单独下载 DLL。
-重新编译            在 R145 完整源码根目录双击 Build-Classic7.cmd。
+重新编译            在含本版改动的完整源码根目录双击 Build-Classic7.cmd。
                     源码入口、依赖清单及可选离线缓存见 classic7-desktop/README.md。
 
-项目与 R145 下载
-https://github.com/gamehhh7/qemu-ipod-classic/tree/classic7-desktop
-https://github.com/gamehhh7/qemu-ipod-classic/releases/tag/classic7-r145
+R146 完整源码和便携版
+https://github.com/gamehhh7/qemu-ipod-classic/archive/refs/tags/classic7-r146.zip
+https://github.com/gamehhh7/qemu-ipod-classic/releases/tag/classic7-r146

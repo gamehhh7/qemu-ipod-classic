@@ -23,6 +23,10 @@
 *.sqlite3*
 *.img
 *.wav
+*.tone
+*.mid
+*.midi
+*.s16
 *.mp3
 *.bin
 *.zip

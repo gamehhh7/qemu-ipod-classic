@@ -51,6 +51,7 @@
 
 #include "qemu/osdep.h"
 #include "hw/core/cpu.h"
+#include "exec/cpu-common.h"
 #include "target/arm/cpu.h"
 #include "qemu/log.h"
 #include "qemu/module.h"
@@ -221,6 +222,7 @@ static void pmu_button_input(void *opaque, int n, int level)
         return;
     }
     if (down) {
+        qemu_set_irq(s->alarm_gate, 0);
         *status |= C7_EXTON1_STATUS;
     } else {
         *status &= ~C7_EXTON1_STATUS;
@@ -456,6 +458,9 @@ static uint8_t pmu_reg_read(IPodClassicPMUState *s, uint8_t addr)
 
 static void pmu_reg_write_impl(IPodClassicPMUState *s, uint8_t addr, uint8_t val)
 {
+    if (pmu_trace_on() && addr >= 0x67 && addr <= 0x6c) {
+        fprintf(stderr, "PMURTC memory 0x%02x = 0x%02x\n", addr, val);
+    }
     if (addr>=0x59 && addr<=0x5f) {
         if (!s->rtc_writing) {
             pmu_rtc_calendar(s,s->reg+0x59);
@@ -464,7 +469,11 @@ static void pmu_reg_write_impl(IPodClassicPMUState *s, uint8_t addr, uint8_t val
         s->reg[addr]=val&rtc_field_mask[addr-0x59];
         return;
     }
-    if (addr>=0x60 && addr<=0x66) { s->rtc_alarm_match=false; }
+    if (addr >= 0x60 && addr <= 0x66) {
+        if (pmu_trace_on()) {
+            fprintf(stderr, "PMURTC alarm reg 0x%02x = 0x%02x\n", addr, val);
+        }
+    }
     switch (addr) {
     case 0x0c:
         s->reg[addr]=val;
@@ -493,6 +502,9 @@ static void pmu_reg_write_impl(IPodClassicPMUState *s, uint8_t addr, uint8_t val
         return;
     default:
         s->reg[addr] = val;
+        if (addr >= 0x60 && addr <= 0x66) {
+            pmu_rtc_arm(s, addr);
+        }
         if ((addr >= PCF5063X_REG_INT1M && addr <= PCF5063X_REG_INT5M) ||
             addr == PCF50635_REG_INT6M) {
             if (pmu_trace_on()) {
@@ -616,7 +628,11 @@ static void ipod_classic_pmu_reset(DeviceState *dev)
 {
     IPodClassicPMUState *s = IPOD_CLASSIC_PMU(dev);
 
+    /* RTC general-purpose memory is battery backed across a CPU reset. */
+    uint8_t backup[6];
+    memcpy(backup, s->reg + 0x67, sizeof(backup));
     memset(s->reg, 0, sizeof(s->reg));
+    memcpy(s->reg + 0x67, backup, sizeof(backup));
     s->warm_standby=false;
     qemu_set_irq(s->warm_standby_out,0);
     memset(s->reg+0x60,0xff,7); /* Reset disables all alarm comparisons. */
@@ -680,11 +696,39 @@ static void ipod_classic_pmu_reset(DeviceState *dev)
     pmu_update_irq(s);
 }
 
+static char *pmu_backup_get(Object *obj, Error **errp)
+{
+    IPodClassicPMUState *s = IPOD_CLASSIC_PMU(obj);
+    uint8_t *r = s->reg + 0x67;
+    return g_strdup_printf("%02x%02x%02x%02x%02x%02x", r[0], r[1], r[2], r[3], r[4], r[5]);
+}
+
+static void pmu_backup_load(IPodClassicPMUState *s)
+{
+    const char *hex = getenv("CLASSIC7_RTC_BACKUP");
+    uint8_t bytes[6];
+    if (!hex || strlen(hex) != 2 * sizeof(bytes)) {
+        return;
+    }
+    for (size_t i = 0; i < sizeof(bytes); i++) {
+        int hi = g_ascii_xdigit_value(hex[i * 2]);
+        int lo = g_ascii_xdigit_value(hex[i * 2 + 1]);
+        if (hi < 0 || lo < 0) {
+            return;
+        }
+        bytes[i] = (hi << 4) | lo;
+    }
+    memcpy(s->reg + 0x67, bytes, sizeof(bytes));
+}
+
 static void pcf50635_instance_init(Object *obj)
 {
     IPodClassicPMUState *s = IPOD_CLASSIC_PMU(obj);
+    pmu_backup_load(s);
+    object_property_add_str(obj, "rtc-backup", pmu_backup_get, NULL);
     s->rtc_timer=timer_new_ns(rtc_clock,pmu_rtc_tick,s);
     qdev_init_gpio_out_named(DEVICE(obj),&s->warm_standby_out,"warm-standby",1);
+    qdev_init_gpio_out_named(DEVICE(obj), &s->alarm_gate, "alarm-gate", 1);
     qdev_init_gpio_out_named(DEVICE(obj), &s->nirq, "nirq", 1);
     qdev_init_gpio_out_named(DEVICE(obj), &s->usb_vbus, "usb-vbus", 1);
     qdev_init_gpio_in_named(DEVICE(obj), pmu_hold_input, "hold", 1);
@@ -710,7 +754,7 @@ static int pmu_post_load(void *opaque, int version_id)
 }
 static const VMStateDescription vmstate_ipod_classic_pmu = {
     .name = TYPE_IPOD_CLASSIC_PMU,
-    .version_id = 6,
+    .version_id = 7,
     .post_load = pmu_post_load,
     .minimum_version_id = 2,
     .fields = (VMStateField[]) {
@@ -730,6 +774,7 @@ static const VMStateDescription vmstate_ipod_classic_pmu = {
         VMSTATE_BOOL_V(rtc_alarm_match, IPodClassicPMUState, 5),
         VMSTATE_TIMER_PTR_V(rtc_timer, IPodClassicPMUState, 5),
         VMSTATE_BOOL_V(warm_standby, IPodClassicPMUState, 6),
+        VMSTATE_INT64_V(rtc_user_deadline, IPodClassicPMUState, 7),
         VMSTATE_END_OF_LIST()
     },
 };

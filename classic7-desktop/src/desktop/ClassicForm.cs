@@ -56,9 +56,9 @@ sealed partial class ClassicForm : Form
         root = path;
         options = settings;
 #if CLASSIC7_PORTABLE
-        Text = "iPod Classic 7 · R145 Portable";
+        Text = "iPod Classic 7 · R146 Portable";
 #else
-        Text = "iPod Classic 7 · R145";
+        Text = "iPod Classic 7 · R146";
 #endif
         AutoScaleMode = AutoScaleMode.None;
         ClientSize = new Size(528, 820);

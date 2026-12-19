@@ -61,6 +61,22 @@ class ReleaseTests(unittest.TestCase):
             package.pack(folder, target)
         self.assertEqual(target.read_bytes(), saved)
 
+    def test_private_audio_cannot_enter_public_source_or_portable(self):
+        folder = self.root / "src"
+        target = self.root / "portable.zip"
+        package.pack(folder, target)
+        original = target.read_bytes()
+        for suffix in (".ToNe", ".MID", ".midi", ".wav", ".s16", ".Mp3"):
+            with self.subTest(suffix=suffix):
+                private = folder / ("private" + suffix)
+                private.write_bytes(b"fixture")
+                with self.assertRaisesRegex(ValueError, "Unexpected audio"):
+                    release.inventory(self.root, True)
+                with self.assertRaisesRegex(ValueError, "Unexpected file"):
+                    package.pack(folder, target)
+                self.assertEqual(target.read_bytes(), original)
+                private.unlink()
+
     def test_malicious_and_duplicate_manifest_entries(self):
         manifest = self.root / release.INSTALL_SUMS
         old = manifest.read_text()

@@ -1,4 +1,4 @@
-"""Verify the R145 source and development installation without opening firmware, user data or USB."""
+"""Verify the R146 source and development installation without opening firmware, user data or USB."""
 
 import argparse
 import hashlib
@@ -36,6 +36,7 @@ RUNTIME = {
 SOURCE_SUMS = "SOURCE-SHA256SUMS"
 INSTALL_SUMS = "SHA256SUMS"
 SDK = "build/codec-sdk.zip"
+PRIVATE_AUDIO = {".tone", ".mid", ".midi", ".wav", ".s16", ".mp3"}
 
 
 def digest(file):
@@ -65,6 +66,8 @@ def members(root, sub):
             if entry.name != "__pycache__":
                 yield from members(root, entry.relative_to(root))
         else:
+            if entry.suffix.lower() in PRIVATE_AUDIO:
+                raise ValueError(f"Unexpected audio file in release: {entry.name}")
             yield checked(entry).relative_to(root).as_posix()
 
 
@@ -121,5 +124,5 @@ if __name__ == "__main__":
     try:
         count = verify(ROOT, args.source)
     except (OSError, ValueError) as exc:
-        parser.exit(1, f"R145 verification failed: {exc}\n")
-    print(f"R145 {'source' if args.source else 'installation'} verified, {count} files")
+        parser.exit(1, f"R146 verification failed: {exc}\n")
+    print(f"R146 {'source' if args.source else 'installation'} verified, {count} files")

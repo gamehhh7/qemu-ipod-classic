@@ -13,8 +13,9 @@ from pathlib import Path
 import build_engine
 from build_engine import digest
 from native import ENGINE, HERE, ROOT
+from verify_delivery import PRIVATE_AUDIO
 
-NAME = "Classic7-R145-Windows-x64"
+NAME = "Classic7-R146-Windows-x64"
 APP = "iPodClassic7.exe"
 PYTHON_PATHS = "python314.zip\n.\n../../storage\n../../tools\n../../host\n../../host/frontend\n"
 
@@ -214,8 +215,9 @@ def pack(folder, target):
     for path in files:
         rel = path.relative_to(folder)
         if (
-            rel.parts[0] in ("userdata", "runs", "history", "references", "backup")
-            or path.name in ("paths.local.json", "device-identity.json")
+            rel.parts[0].lower() in ("userdata", "runs", "history", "references", "backup")
+            or path.name.lower() in ("paths.local.json", "device-identity.json")
+            or path.suffix.lower() in PRIVATE_AUDIO
             or path.suffix.lower() in (".img", ".ipsw", ".sqlite3", ".c7fw", ".bin", ".pyc")
         ):
             raise ValueError(f"Unexpected file in package: {rel}")

@@ -389,6 +389,7 @@ sealed partial class Engine : IDisposable
             {
                 try
                 {
+                    Cleanup(SaveRtcBackup);
                     Cleanup(() => qmp.Call("quit", null));
                 }
                 finally

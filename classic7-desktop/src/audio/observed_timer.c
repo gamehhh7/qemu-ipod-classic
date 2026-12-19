@@ -2,9 +2,8 @@
  * S5L8702 timer block.
  *
  * See include/hw/arm/ipod_classic/ipod_classic_timer.h for where the register
- * layout comes from. Only interval mode is modelled, which is the only mode
- * Rockbox uses; anything else is logged as unimplemented rather than silently
- * doing the wrong thing.
+ * layout comes from. The retailOS piezo uses interval timers A and F.
+ * Other modes remain unimplemented.
  */
 
 #include "qemu/osdep.h"
@@ -139,6 +138,8 @@ static uint32_t chan_freq(IPodClassicTimerChannel *c)
 
     return base / div / (c->pre + 1);
 }
+
+#include "c7_piezo.inc"
 
 /*
  * Reprogram a channel and PUT THE COUNT BACK TO THE TOP. The second half is a
@@ -364,6 +365,7 @@ static void ipod_classic_timer_write(void *opaque, hwaddr offset,
             ptimer_stop(c->ptimer);
         }
         ptimer_transaction_commit(c->ptimer);
+        c7_piezo_command(s, ch);
         break;
     case S5L8702_TIMER_DATA0:
         c->data0 = value;
@@ -399,6 +401,7 @@ static void ipod_classic_timer_reset(DeviceState *dev)
 {
     IPodClassicTimerState *s = IPOD_CLASSIC_TIMER(dev);
 
+    c7_piezo_stop(c7_piezo(s));
     s->tstat = 0;
     for (unsigned i = 0; i < S5L8702_NUM_TIMERS; i++) {
         IPodClassicTimerChannel *c = &s->chan[i];
@@ -422,6 +425,7 @@ static void ipod_classic_timer_init(Object *obj)
 
     sysbus_init_irq(sbd, &s->irq16);
     sysbus_init_irq(sbd, &s->irq32);
+    c7_piezo_init(s);
 
     for (unsigned i = 0; i < S5L8702_NUM_TIMERS; i++) {
         s->chan[i].parent = s;
@@ -471,7 +475,8 @@ static void ipod_classic_timer_class_init(ObjectClass *klass, void *data)
 static const TypeInfo ipod_classic_timer_info = {
     .name          = TYPE_IPOD_CLASSIC_TIMER,
     .parent        = TYPE_SYS_BUS_DEVICE,
-    .instance_size = sizeof(IPodClassicTimerState),
+    .instance_size = sizeof(C7TimerDevice),
+    .instance_finalize = c7_timer_finalize,
     .instance_init = ipod_classic_timer_init,
     .class_init    = ipod_classic_timer_class_init,
 };

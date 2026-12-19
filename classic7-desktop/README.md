@@ -1,14 +1,14 @@
-# iPod Classic 7 桌面版 · R145
+# iPod Classic 7 桌面版 · R146
 
 Windows 10/11 x64 · S5L8702 · iPod Classic 35.2.0.4（revB）
 
-本版修复便携磁盘异常写入、设置保存误报和重复连接 USB 的问题，优化视频处理与磁盘读取。详细数据见 [R145 审查记录](docs/R145-review.md)。
+R146 加入[闹钟和蜂鸣器](#闹钟和蜂鸣器)。固件可通过 Windows 播放闹铃、滚轮和按键音，支持自定义单音铃声。电脑需保持唤醒，模拟器需保持运行。
 
 | 我想做什么 | 从哪里开始 |
 | --- | --- |
-| 直接运行 | 下载 [Classic7-R145-Windows-x64.zip](https://github.com/gamehhh7/qemu-ipod-classic/releases/download/classic7-r145/Classic7-R145-Windows-x64.zip)，完整解压，放入自己的固件，双击 `iPodClassic7.exe` |
-| 从源码编译 | 下载 [R145 完整源码 ZIP](https://github.com/gamehhh7/qemu-ipod-classic/archive/refs/tags/classic7-r145.zip)，完整解压，双击仓库根目录的 `Build-Classic7.cmd` |
-| 查看详细步骤 | [中文使用指南](standalone/GUIDE.txt) · [更新记录](CHANGELOG.md) · [R145 测试](docs/R145-review.md) · [R144 验证](R144-20261219.md) · [R145 发布页](https://github.com/gamehhh7/qemu-ipod-classic/releases/tag/classic7-r145) |
+| 直接运行 | 下载 [Classic7-R146-Windows-x64.zip](https://github.com/gamehhh7/qemu-ipod-classic/releases/download/classic7-r146/Classic7-R146-Windows-x64.zip)，完整解压，放入自己的固件，双击 `iPodClassic7.exe` |
+| 从源码编译 | 下载 [R146 完整源码 ZIP](https://github.com/gamehhh7/qemu-ipod-classic/archive/refs/tags/classic7-r146.zip)，完整解压，双击仓库根目录的 `Build-Classic7.cmd` |
+| 查看详细步骤 | [中文使用指南](standalone/GUIDE.txt) · [更新记录](CHANGELOG.md) · [R146 验证](docs/DEVICE-NOTES.md#r146-蜂鸣器与闹钟) · [R145 性能测试](docs/R145-review.md) · [R146 发布页](https://github.com/gamehhh7/qemu-ipod-classic/releases/tag/classic7-r146) |
 
 ## 准备固件
 
@@ -36,6 +36,27 @@ Windows 10/11 x64 · S5L8702 · iPod Classic 35.2.0.4（revB）
 - 安全弹出 USB 并退出程序后，备份整个 `userdata`（包括 SQLite 旁文件、`system` 和虚拟身份）。移动时复制整个便携版目录即可。升级时把旧便携版的整个 `userdata` 放进空白新目录再启动。
 - 以前的开发版使用绝对路径绑定，保留原安装和原盘，参考[开发版迁移说明](MIGRATION-HANDOFF.md)。固件导入与导出都不包含音乐和个人数据。
 
+## 闹钟和蜂鸣器
+
+1. 在「设置 → 日期与时间」核对日期、时区和时间。旧盘里可能留有以前手动设置的偏移。
+2. 进入「附加功能 → 闹铃提醒 → 建立闹铃提醒」。打开闹铃，选好日期、时间和重复周期。临近午夜时请核对日期，新闹钟默认时间可能已经是第二天。
+3. 在「声音 → 铃声」里选择「嘟嘟声」或自定义曲名，按中心键确认。用 MENU 返回闹铃列表核对。要在重开后保留设置，可回到主菜单按 Ctrl+S，等模拟底座断开、重新出现主菜单再退出。
+4. 保持电脑唤醒、模拟器运行，Windows 当前播放设备和模拟器音量可听。响铃时转动滚轮选择「退出」或「小睡」，按中心键确认。Hold 锁定时先解锁。关闭程序后没有后台闹钟。
+
+**自定义铃声**　在 Windows 挂载的虚拟 iPod 上，打开隐藏文件夹 `iPod_Control\Tones`。把单音旋律保存为 `Chime.tone`，放入这个目录。保留默认文件。安全弹出虚拟盘、断开 USB 后再查看铃声列表。若仍显示旧列表，正常关闭模拟器并重开。
+
+```text
+Chime
+523 160
+0 40
+659 200
+784 360
+```
+
+第一行是显示名，其余每行是频率（Hz）与时长（毫秒）。两个整数用空格分开，0 Hz 表示休止。建议英文短名称、ASCII 和 LF 换行，注意扩展名不要变成 `.tone.txt`。MIDI 需要先提取单音轨，把音高转换为频率、拍数按速度表换算到毫秒。普通音乐文件可以通过固件的「播放列表」选项使用。
+
+「设置 → 按键音」控制滚轮和按键反馈，关闭它仍可使用闹钟。固件 2.0.4 的用户闹钟有一分钟附加延时。默认按菜单时间响铃，需要保留固件的原始计时行为时可设置环境变量 `CLASSIC7_RAW_RTC=1` 再启动。
+
 ## 源码一键编译
 
 从旧版升级时，请把完整源码解压到新目录。已有本地改动请先备份。
@@ -45,7 +66,7 @@ Windows 10/11 x64 · S5L8702 · iPod Classic 35.2.0.4（revB）
 1. 双击根目录的 `Build-Classic7.cmd`，或双击本目录的 `Build.cmd`。
 2. 脚本按 [dependencies.json](standalone/dependencies.json) 下载并校验 Windows 嵌入式 Python、MinGW64 和 [构建输入包](https://github.com/gamehhh7/qemu-ipod-classic/releases/download/classic7-r144/Classic7-win64-build-inputs-r144.zip)。编译工具缓存在 `%LOCALAPPDATA%\Classic7\build`，无需管理员权限或全局安装。构建输入包包含生成的 C 源码、表、配置头和 FFmpeg 开发文件及动态库。
 3. 从源码编译 1,523 个 QEMU 基础单元、25 个桌面模块和 WinForms 启动器，运行音视频、USB、输入、窗口以及无固件启动检测。
-4. 当前源码的输出在 `classic7-desktop\dist\Classic7-R145-Windows-x64.zip`。第一次还会生成同名解压目录。再次编译只更新 ZIP，保留已有解压目录。使用最新 ZIP 时请另选空目录。
+4. 当前源码的输出在 `classic7-desktop\dist\Classic7-R146-Windows-x64.zip`。第一次还会生成同名解压目录。再次编译只更新 ZIP，保留已有解压目录。使用最新 ZIP 时请另选空目录。
 
 从本目录运行可选的命令行构建。使用离线模式前，需在同一缓存中成功准备过所有依赖。
 

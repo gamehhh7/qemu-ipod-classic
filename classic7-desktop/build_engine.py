@@ -102,7 +102,7 @@ def test_binaries(cc, temp, run, cs):
             )
         run([*cmd, "-o", exe])
         run([exe])
-    for name in ("sm1", "dma", "fifo", "usb"):
+    for name in ("sm1", "dma", "fifo", "usb", "piezo", "alarm"):
         exe = temp / f"test-{name}.exe"
         run(
             [

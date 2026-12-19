@@ -4,19 +4,21 @@
  * path is driven, through INT1 status and the existing mask logic. */
 static const uint8_t rtc_field_mask[7] = {0x7f, 0x7f, 0x3f, 7, 0x3f, 0x1f, 0xff};
 
-static uint8_t rtc_bcd(unsigned n)
-{
-    return (n / 10) * 16 + n % 10;
-}
+#include "c7_alarm.h"
 static unsigned rtc_unbcd(uint8_t n)
 {
     return (n >> 4) * 10 + (n & 15);
 }
 
-static void pmu_rtc_calendar(IPodClassicPMUState *s, uint8_t out[7])
+static time_t pmu_rtc_now(IPodClassicPMUState *s)
 {
     int64_t now = qemu_clock_get_ns(rtc_clock);
-    time_t epoch = s->rtc_epoch + (now - s->rtc_base_ns) / NANOSECONDS_PER_SECOND;
+    return s->rtc_epoch + (now - s->rtc_base_ns) / NANOSECONDS_PER_SECOND;
+}
+
+static void pmu_rtc_calendar(IPodClassicPMUState *s, uint8_t out[7])
+{
+    time_t epoch = pmu_rtc_now(s);
     struct tm tm;
     gmtime_r(&epoch, &tm);
     out[0] = rtc_bcd(tm.tm_sec);
@@ -26,6 +28,27 @@ static void pmu_rtc_calendar(IPodClassicPMUState *s, uint8_t out[7])
     out[4] = rtc_bcd(tm.tm_mday);
     out[5] = rtc_bcd(tm.tm_mon + 1);
     out[6] = rtc_bcd(tm.tm_year % 100);
+}
+
+static void pmu_rtc_arm(IPodClassicPMUState *s, uint8_t addr)
+{
+    uint8_t slot[20], offset[8];
+    s->rtc_alarm_match = false;
+    s->rtc_user_deadline = 0;
+    if (addr != 0x66 || s->reg[0x66] == 0xaa ||
+        g_strcmp0(getenv("CLASSIC7_ALARM_204"), "1")) {
+        return;
+    }
+    /* The 2.0.4 user-alarm routine (0810a138) submits slot 3 to the RTC
+     * scheduler. Inspect only that record and its time base, once at the
+     * final year write. No guest memory or register values are changed. */
+    cpu_physical_memory_read(0x08a66328, slot, sizeof(slot));
+    cpu_physical_memory_read(0x089caa98, offset, sizeof(offset));
+    s->rtc_user_deadline = c7_alarm_due(s->reg + 0x60, slot,
+                                        (int32_t)ldl_le_p(offset), ldl_le_p(offset + 4));
+    if (s->rtc_user_deadline && pmu_trace_on()) {
+        fprintf(stderr, "PMURTC user alarm due=%" PRId64 "\n", s->rtc_user_deadline);
+    }
 }
 
 static void pmu_rtc_commit(IPodClassicPMUState *s)
@@ -61,6 +84,11 @@ static void pmu_rtc_commit(IPodClassicPMUState *s)
     }
     s->rtc_epoch = epoch;
     s->rtc_base_ns = qemu_clock_get_ns(rtc_clock);
+    if (pmu_trace_on()) {
+        fprintf(stderr, "PMURTC write %04d-%02d-%02d %02d:%02d:%02d\n",
+                checked.tm_year + 1900, checked.tm_mon + 1, checked.tm_mday,
+                checked.tm_hour, checked.tm_min, checked.tm_sec);
+    }
     s->rtc_weekday_offset = (r[3] + 7 - checked.tm_wday) % 7;
     s->rtc_alarm_match = false;
 }
@@ -81,9 +109,17 @@ static void pmu_rtc_tick(void *opaque)
         }
     }
     match &= enabled;
+    if (s->rtc_user_deadline) {
+        /* Allow a short host scheduling stall without missing the edge. */
+        int64_t late = pmu_rtc_now(s) - s->rtc_user_deadline;
+        match = late >= 0 && late < 60;
+    }
     s->reg[PCF5063X_REG_INT1] |= 0x80; /* SECOND latches even while masked */
     if (match && !s->rtc_alarm_match) {
         s->reg[PCF5063X_REG_INT1] |= 0x40;
+        if (s->rtc_user_deadline) {
+            qemu_set_irq(s->alarm_gate, 1);
+        }
         if (s->reg[0x0d] & 0x10) {
             pmu_leave_warm_standby(s);
         }
@@ -103,11 +139,20 @@ static void pmu_rtc_start(IPodClassicPMUState *s)
         struct tm tm;
         qemu_get_timedate(&tm, 0);
         s->rtc_epoch = mktimegm(&tm);
+        if (pmu_trace_on()) {
+            fprintf(stderr, "PMURTC start %04d-%02d-%02d %02d:%02d:%02d\n",
+                    tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+                    tm.tm_hour, tm.tm_min, tm.tm_sec);
+        }
         s->rtc_base_ns = qemu_clock_get_ns(rtc_clock);
+        s->rtc_base_ns -= s->rtc_base_ns % NANOSECONDS_PER_SECOND;
         s->rtc_weekday_offset = 0;
         s->rtc_initialized = true;
     }
     s->rtc_writing = false;
     s->rtc_alarm_match = false;
-    timer_mod(s->rtc_timer, qemu_clock_get_ns(rtc_clock) + NANOSECONDS_PER_SECOND);
+    s->rtc_user_deadline = 0;
+    int64_t now = qemu_clock_get_ns(rtc_clock);
+    timer_mod(s->rtc_timer, now + NANOSECONDS_PER_SECOND -
+              (now - s->rtc_base_ns) % NANOSECONDS_PER_SECOND);
 }
