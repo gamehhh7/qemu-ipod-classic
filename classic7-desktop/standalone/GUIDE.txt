@@ -1,9 +1,9 @@
-iPod Classic 7 桌面模拟器  |  R146  |  Windows x64
+iPod Classic 7 桌面模拟器  |  R147  |  Windows x64
 ================================================
 
 快速开始
 
-1. 将 Classic7-R146-Windows-x64.zip 完整解压到可写的本地目录，例如 D:\Classic7。
+1. 将 Classic7-R147-Windows-x64.zip 完整解压到可写的本地目录，例如 D:\Classic7。
    不要在压缩包里直接运行。需要 Windows 10/11 x64 和 .NET Framework 4.8。
 2. 将自己的 Classic7-2.0.4.c7fw 放入 firmware 文件夹。已有这一个文件就可离线运行。
 3. 双击 iPodClassic7.exe。首次启动会校验固件、生成虚拟设备身份和 8 GiB 空白 FAT32 盘。
@@ -84,6 +84,8 @@ https://github.com/vadimgrn/usbip-win2/releases
 
 四、闹钟和蜂鸣器
 
+R147 按实体 iPod 校准了闹铃、滚轮和按键的音色。选用内置的「嘟嘟声」即可让闹钟按时响铃，无需另装铃声文件。实际响度取决于 Windows 播放设备及音量。
+
 1. 在「设置 → 日期与时间」核对日期、时区和时间。旧盘里可能留有以前手动设置的偏移。
 2. 进入「附加功能 → 闹铃提醒 → 建立闹铃提醒」。打开闹铃，选好日期、时间和重复周期。临近午夜时请核对日期，新闹钟默认时间可能已经是第二天。
 3. 在「声音 → 铃声」里选择「嘟嘟声」或自定义曲名，按中心键确认。用 MENU 返回闹铃列表核对。要在重开后保留设置，可回到主菜单按 Ctrl+S，等模拟底座断开、重新出现主菜单再退出。
@@ -111,6 +113,6 @@ Chime
 重新编译            在含本版改动的完整源码根目录双击 Build-Classic7.cmd。
                     源码入口、依赖清单及可选离线缓存见 classic7-desktop/README.md。
 
-R146 完整源码和便携版
-https://github.com/gamehhh7/qemu-ipod-classic/archive/refs/tags/classic7-r146.zip
-https://github.com/gamehhh7/qemu-ipod-classic/releases/tag/classic7-r146
+R147 完整源码和便携版
+https://github.com/gamehhh7/qemu-ipod-classic/archive/refs/tags/classic7-r147.zip
+https://github.com/gamehhh7/qemu-ipod-classic/releases/tag/classic7-r147

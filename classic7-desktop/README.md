@@ -1,14 +1,14 @@
-# iPod Classic 7 桌面版 · R146
+# iPod Classic 7 桌面版 · R147
 
 Windows 10/11 x64 · S5L8702 · iPod Classic 35.2.0.4（revB）
 
-R146 加入[闹钟和蜂鸣器](#闹钟和蜂鸣器)。固件可通过 Windows 播放闹铃、滚轮和按键音，支持自定义单音铃声。电脑需保持唤醒，模拟器需保持运行。
+R147 按实体 iPod 校准了[闹钟和蜂鸣器](#闹钟和蜂鸣器)，改善闹铃音色、滚轮轻响和按键反馈。原厂系统继续控制音高和节奏，可使用自己的单音铃声。使用闹钟时请保持电脑唤醒、模拟器运行。
 
 | 我想做什么 | 从哪里开始 |
 | --- | --- |
-| 直接运行 | 下载 [Classic7-R146-Windows-x64.zip](https://github.com/gamehhh7/qemu-ipod-classic/releases/download/classic7-r146/Classic7-R146-Windows-x64.zip)，完整解压，放入自己的固件，双击 `iPodClassic7.exe` |
-| 从源码编译 | 下载 [R146 完整源码 ZIP](https://github.com/gamehhh7/qemu-ipod-classic/archive/refs/tags/classic7-r146.zip)，完整解压，双击仓库根目录的 `Build-Classic7.cmd` |
-| 查看详细步骤 | [中文使用指南](standalone/GUIDE.txt) · [更新记录](CHANGELOG.md) · [R146 验证](docs/DEVICE-NOTES.md#r146-蜂鸣器与闹钟) · [R145 性能测试](docs/R145-review.md) · [R146 发布页](https://github.com/gamehhh7/qemu-ipod-classic/releases/tag/classic7-r146) |
+| 直接运行 | 下载 [Classic7-R147-Windows-x64.zip](https://github.com/gamehhh7/qemu-ipod-classic/releases/download/classic7-r147/Classic7-R147-Windows-x64.zip)，完整解压，放入自己的固件，双击 `iPodClassic7.exe` |
+| 从源码编译 | 下载 [R147 完整源码 ZIP](https://github.com/gamehhh7/qemu-ipod-classic/archive/refs/tags/classic7-r147.zip)，完整解压，双击仓库根目录的 `Build-Classic7.cmd` |
+| 查看详细步骤 | [中文使用指南](standalone/GUIDE.txt) · [更新记录](CHANGELOG.md) · [R147 验证](docs/DEVICE-NOTES.md#r147-蜂鸣器真机校准) · [R145 性能测试](docs/R145-review.md) · [R147 发布页](https://github.com/gamehhh7/qemu-ipod-classic/releases/tag/classic7-r147) |
 
 ## 准备固件
 
@@ -66,7 +66,7 @@ Chime
 1. 双击根目录的 `Build-Classic7.cmd`，或双击本目录的 `Build.cmd`。
 2. 脚本按 [dependencies.json](standalone/dependencies.json) 下载并校验 Windows 嵌入式 Python、MinGW64 和 [构建输入包](https://github.com/gamehhh7/qemu-ipod-classic/releases/download/classic7-r144/Classic7-win64-build-inputs-r144.zip)。编译工具缓存在 `%LOCALAPPDATA%\Classic7\build`，无需管理员权限或全局安装。构建输入包包含生成的 C 源码、表、配置头和 FFmpeg 开发文件及动态库。
 3. 从源码编译 1,523 个 QEMU 基础单元、25 个桌面模块和 WinForms 启动器，运行音视频、USB、输入、窗口以及无固件启动检测。
-4. 当前源码的输出在 `classic7-desktop\dist\Classic7-R146-Windows-x64.zip`。第一次还会生成同名解压目录。再次编译只更新 ZIP，保留已有解压目录。使用最新 ZIP 时请另选空目录。
+4. 当前源码的输出在 `classic7-desktop\dist\Classic7-R147-Windows-x64.zip`。第一次还会生成同名解压目录。再次编译只更新 ZIP，保留已有解压目录。使用最新 ZIP 时请另选空目录。
 
 从本目录运行可选的命令行构建。使用离线模式前，需在同一缓存中成功准备过所有依赖。
 

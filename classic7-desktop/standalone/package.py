@@ -15,7 +15,7 @@ from build_engine import digest
 from native import ENGINE, HERE, ROOT
 from verify_delivery import PRIVATE_AUDIO
 
-NAME = "Classic7-R146-Windows-x64"
+NAME = "Classic7-R147-Windows-x64"
 APP = "iPodClassic7.exe"
 PYTHON_PATHS = "python314.zip\n.\n../../storage\n../../tools\n../../host\n../../host/frontend\n"
 
@@ -93,7 +93,8 @@ def assemble(work, mingw, python, folder):
     copy(HERE / "GUIDE.txt", folder / "使用指南.txt")
     copy(HERE / "FIRMWARE.txt", folder / "firmware/放入固件.txt")
     copy(ROOT / "CHANGELOG.md", folder / "CHANGELOG.md")
-    copy(ROOT / "docs/R145-review.md", folder / "docs/R145-review.md")
+    for name in ("R145-review.md", "DEVICE-NOTES.md"):
+        copy(ROOT / "docs" / name, folder / "docs" / name)
     launchers(folder)
 
     cs = sorted((ROOT / "src/desktop").glob("*.cs"))

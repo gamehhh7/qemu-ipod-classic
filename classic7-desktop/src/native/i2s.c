@@ -419,6 +419,16 @@ static bool i2s_live_on(void)
 }
 
 #include "c7_fifo.inc"
+#include "../audio/c7_click.h"
+
+static C7ClickPair c7_clicks;
+
+void c7_i2s_tick_submitted(unsigned count)
+{
+    if (i2s_live.voice) {
+        c7_click_arm(&c7_clicks, i2s_live.rd, count, qemu_clock_get_ms(QEMU_CLOCK_REALTIME));
+    }
+}
 
 /* A real-time sink must not retain seconds of stale PCM after startup or a
  * host stall. Trim only on actual excess, on stereo boundaries, and count it.
@@ -441,6 +451,10 @@ static void i2s_live_trim_stale(void)
 static void i2s_live_drain(void)
 {
     i2s_live_trim_stale();
+    if (c7_clicks.pending) {
+        c7_click_pair(&c7_clicks, i2s_live.buf, I2S_LIVE_MASK, i2s_live.rd, i2s_live.wr,
+                      qemu_clock_get_ms(QEMU_CLOCK_REALTIME), C7_CLICK_ID);
+    }
     while (i2s_live.voice && i2s_live_used() > 0) {
         uint32_t rdpos = i2s_live.rd & I2S_LIVE_MASK;
         uint32_t contig = (uint32_t)sizeof(i2s_live.buf) - rdpos;
@@ -480,6 +494,7 @@ int64_t c7_speaker_queue_us(void)
 
 static void c7_live_reset_clock(void)
 {
+    c7_clicks = (C7ClickPair){0};
     i2s_live.heard_pcm = false;
     i2s_live.silence_aligned = false;
     i2s_live.mean_queue_us = C7_QUEUE_TARGET_US;
@@ -548,6 +563,7 @@ static void i2s_live_open(uint32_t rate)
         }
         i2s_live.registered = true;
     }
+    c7_clicks = (C7ClickPair){0};
     i2s_live.voice = AUD_open_out(&i2s_live.card, i2s_live.voice,
                                   "s5l8702.i2s.out", NULL,
                                   i2s_live_out_cb, &as);

@@ -66,7 +66,9 @@ class ReleaseTests(unittest.TestCase):
         target = self.root / "portable.zip"
         package.pack(folder, target)
         original = target.read_bytes()
-        for suffix in (".ToNe", ".MID", ".midi", ".wav", ".s16", ".Mp3"):
+        required = {".tone", ".mid", ".midi", ".wav", ".s16", ".mp3", ".m4a", ".aac", ".raw"}
+        self.assertLessEqual(required, release.PRIVATE_AUDIO)
+        for suffix in sorted(release.PRIVATE_AUDIO | {".ToNe", ".MID", ".M4A", ".Mp3"}):
             with self.subTest(suffix=suffix):
                 private = folder / ("private" + suffix)
                 private.write_bytes(b"fixture")

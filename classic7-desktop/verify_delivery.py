@@ -1,4 +1,4 @@
-"""Verify the R146 source and development installation without opening firmware, user data or USB."""
+"""Verify the R147 source and development installation without opening firmware, user data or USB."""
 
 import argparse
 import hashlib
@@ -36,7 +36,29 @@ RUNTIME = {
 SOURCE_SUMS = "SOURCE-SHA256SUMS"
 INSTALL_SUMS = "SHA256SUMS"
 SDK = "build/codec-sdk.zip"
-PRIVATE_AUDIO = {".tone", ".mid", ".midi", ".wav", ".s16", ".mp3"}
+PRIVATE_AUDIO = {
+    ".aac",
+    ".aif",
+    ".aiff",
+    ".amr",
+    ".caf",
+    ".flac",
+    ".m4a",
+    ".m4r",
+    ".mid",
+    ".midi",
+    ".mov",
+    ".mp3",
+    ".mp4",
+    ".ogg",
+    ".opus",
+    ".pcm",
+    ".raw",
+    ".s16",
+    ".tone",
+    ".wav",
+    ".wma",
+}
 
 
 def digest(file):
@@ -124,5 +146,5 @@ if __name__ == "__main__":
     try:
         count = verify(ROOT, args.source)
     except (OSError, ValueError) as exc:
-        parser.exit(1, f"R146 verification failed: {exc}\n")
-    print(f"R146 {'source' if args.source else 'installation'} verified, {count} files")
+        parser.exit(1, f"R147 verification failed: {exc}\n")
+    print(f"R147 {'source' if args.source else 'installation'} verified, {count} files")

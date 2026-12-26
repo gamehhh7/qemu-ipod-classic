@@ -5,21 +5,23 @@
 #ifndef CLASSIC7_PIEZO_H
 #define CLASSIC7_PIEZO_H
 
-#include <math.h>
+#include "c7_resonator.h"
 #include <stdbool.h>
 #include <stdint.h>
 
-#define C7_PIEZO_RATE 48000
 #define C7_PIEZO_QUEUE 16
 
 typedef struct C7Pulse {
-    double phase, step;
-    uint32_t length, position;
+    uint64_t period, next_edge;
+    uint32_t rate, length, position;
+    double level;
+    bool falling;
 } C7Pulse;
 
 typedef struct C7PiezoQueue {
     C7Pulse pulses[C7_PIEZO_QUEUE];
     unsigned head, count;
+    C7Resonator body;
 } C7PiezoQueue;
 
 typedef struct C7AlarmGate {
@@ -39,21 +41,35 @@ static inline bool c7_alarm_drive(C7AlarmGate *g, int64_t now_ms, unsigned durat
     return !g->muted;
 }
 
+static inline bool c7_pulse_is_tick(const C7Pulse *p)
+{
+    /* One complete 500 Hz cycle in the 2 ms acknowledgement gate. */
+    return p->rate && p->length == C7_PIEZO_RATE / 500 &&
+           2 * p->period == (uint64_t)p->rate * p->length;
+}
+
 /* Timer A changes polarity at each match. Timer F times the gate, including
  * rests (F enabled with A stopped). Both rates already include PRE and CS. */
 static inline bool c7_pulse_decode(C7Pulse *pulse, uint32_t a_hz, uint32_t half,
                                    uint32_t f_hz, uint32_t ticks)
 {
-    const double tau = 6.283185307179586;
     double hz = half ? a_hz / (2.0 * half) : 0.0;
     if (!ticks || !f_hz || (uint64_t)ticks > (uint64_t)f_hz * 60 ||
         (a_hz && (!half || hz < 20 || hz > 20000))) {
         return false;
     }
     *pulse = (C7Pulse) {
-        .step = hz * tau / C7_PIEZO_RATE,
+        .rate = a_hz,
+        .period = (uint64_t)half * C7_PIEZO_RATE,
+        /* Bound energy when many strokes arrive within one ring-down. */
+        .level = hz > 620 ? 620 / hz : 1,
         .length = ((uint64_t)ticks * C7_PIEZO_RATE + f_hz / 2) / f_hz,
     };
+    /* Relative level of one complete 2 ms wheel cycle in the same take
+     * as the alarm. Other short notes keep their normal drive. */
+    if (c7_pulse_is_tick(pulse)) {
+        pulse->level = 0.56;
+    }
     return pulse->length != 0;
 }
 
@@ -67,37 +83,37 @@ static inline bool c7_pulse_push(C7PiezoQueue *q, C7Pulse pulse)
     return true;
 }
 
-/* A square drive with a finite-bandwidth diaphragm. Keep the first few odd
- * harmonics, dropping each before Nyquist. A short edge envelope softens
- * transients without hiding the 2 ms mechanical wheel tick. */
-static inline int16_t c7_pulse_sample(C7Pulse *p)
+/* next_edge is in units of 1/rate of a frame. The decoder guarantees
+ * at most one transition per output frame. An idle F gate advances only
+ * the resonator, so ringing overlaps a rest without changing its length. */
+static inline int16_t c7_pulse_sample(C7Pulse *p, C7Resonator *body)
 {
-    const double pi = 3.141592653589793;
-    uint32_t k = p->position++;
-    if (!p->step) {
-        return 0;
+    if (p->rate) {
+        if (p->next_edge < p->rate) {
+            double fraction = (double)p->next_edge / p->rate;
+            c7_resonator_edge(body, fraction, p->level, p->falling);
+            p->falling = !p->falling;
+            p->next_edge += p->period;
+        }
+        p->next_edge -= p->rate;
     }
-    double s = sin(p->phase);
-    double s2 = s * s;
-    double out = s;
-    if (3 * p->step < pi) {
-        out += 0.40 * s * (3 - 4 * s2);
+    p->position++;
+    return c7_resonator_sample(body);
+}
+
+static inline void c7_pulse_clear(C7PiezoQueue *q)
+{
+    q->head = q->count = 0;
+    q->body = (C7Resonator){0};
+}
+
+static inline unsigned c7_pulse_drain(C7PiezoQueue *q, int16_t *dest, unsigned frames)
+{
+    unsigned n = 0;
+    while (!q->count && q->body.left && n < frames) {
+        dest[n++] = c7_resonator_sample(&q->body);
     }
-    if (5 * p->step < pi) {
-        out += 0.28 * s * (5 - s2 * (20 - 16 * s2));
-    }
-    p->phase += p->step;
-    if (p->phase >= 2 * pi) {
-        p->phase -= 2 * pi;
-    }
-    unsigned edge = p->length < 480 ? 12 : 96;
-    if (k < edge) {
-        out *= (double)k / edge;
-    }
-    if (p->length - k <= edge) {
-        out *= (double)(p->length - k - 1) / edge;
-    }
-    return (int16_t)(out * 5100);
+    return n;
 }
 
 static inline unsigned c7_pulse_render(C7PiezoQueue *q, int16_t *dest, unsigned frames)
@@ -106,7 +122,7 @@ static inline unsigned c7_pulse_render(C7PiezoQueue *q, int16_t *dest, unsigned 
     while (q->count && n < frames) {
         C7Pulse *p = &q->pulses[q->head];
         while (p->position < p->length && n < frames) {
-            dest[n++] = c7_pulse_sample(p);
+            dest[n++] = c7_pulse_sample(p, &q->body);
         }
         if (p->position == p->length) {
             q->head = (q->head + 1) % C7_PIEZO_QUEUE;

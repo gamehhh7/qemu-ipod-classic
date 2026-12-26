@@ -5,12 +5,15 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "c7_piezo.h"
+#include "c7_click.h"
 #include "sysemu/runstate.h"
 #include <windows.h>
 #include <mmsystem.h>
 
 #define C7_WAVE_BUFFERS 6
 #define C7_WAVE_FRAMES (C7_PIEZO_RATE / 100)
+#define C7_WAVE_COLD_FRAMES (5 * C7_WAVE_FRAMES)
+#define C7_WAVE_IDLE_MS 5000
 
 typedef struct C7Piezo {
     C7PiezoQueue queue;
@@ -19,8 +22,8 @@ typedef struct C7Piezo {
     VMChangeStateEntry *listener;
     HWAVEOUT out;
     WAVEHDR headers[C7_WAVE_BUFFERS];
-    int16_t pcm[C7_WAVE_BUFFERS][C7_WAVE_FRAMES];
-    int64_t gate_end, retry_after;
+    int16_t pcm[C7_WAVE_BUFFERS][C7_WAVE_COLD_FRAMES];
+    int64_t gate_end, release_after, retry_after;
     unsigned prepared;
     bool cancel, trace;
 } C7Piezo;
@@ -82,7 +85,7 @@ static void c7_wave_pump(void *opaque)
     C7Piezo *b = opaque;
     int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
     MMRESULT ret;
-    unsigned busy = 0;
+    unsigned busy = 0, ticks = 0;
 
     if (b->cancel) {
         if (b->out) {
@@ -90,9 +93,10 @@ static void c7_wave_pump(void *opaque)
         }
         b->cancel = false;
     }
-    if (!b->out) {
+    bool cold = !b->out;
+    if (cold) {
         if (!b->queue.count || now < b->retry_after) {
-            b->queue.count = 0;
+            c7_pulse_clear(&b->queue);
             return;
         }
         ret = c7_wave_open(b);
@@ -106,29 +110,50 @@ static void c7_wave_pump(void *opaque)
         }
     }
     if (!busy && !b->queue.count) {
+        /* Never restart the device just to replay a late decay. */
+        c7_pulse_clear(&b->queue);
         c7_wave_close(b);
         return;
     }
-    /* Prime before playback. A single short packet can run out while the
-     * shared device is still opening. The silent lead also absorbs a late
-     * guest interrupt at a note boundary. */
+    /* Cold shared-mode sessions lost up to 70 ms in process loopback.
+     * Two 50 ms silent blocks protect the first edge. On a warm device
+     * the two shorter blocks suffice. Never pad contiguous commands. */
     if (!busy) {
         ret = waveOutPause(b->out);
         if (ret != MMSYSERR_NOERROR) {
             goto failed;
         }
     }
-    for (unsigned i = 0; i < C7_WAVE_BUFFERS && b->queue.count; i++) {
+    /* The last PCM packet can be queued tens of ms before the guest
+     * requests the next note. Only emit an unaccompanied decay after the
+     * expected gate boundary. Otherwise the next drive or timed rest
+     * consumes it in place, without inserting frames between notes. */
+    bool release = now >= b->release_after;
+    for (unsigned i = 0; i < C7_WAVE_BUFFERS; i++) {
+        if (!b->queue.count && !(release && b->queue.body.left)) {
+            break;
+        }
         WAVEHDR *h = &b->headers[i];
         if (h->dwFlags & WHDR_INQUEUE) {
             continue;
         }
         unsigned n;
         if (!busy && i < 2) {
-            memset(b->pcm[i], 0, sizeof(b->pcm[i]));
-            n = C7_WAVE_FRAMES;
+            n = cold ? C7_WAVE_COLD_FRAMES : C7_WAVE_FRAMES;
+            memset(b->pcm[i], 0, n * sizeof(int16_t));
+        } else if (b->queue.count) {
+            C7Pulse *p = &b->queue.pulses[b->queue.head];
+            bool tick = !p->position && c7_pulse_is_tick(p);
+            unsigned left = p->length - p->position;
+            n = c7_pulse_render(&b->queue, b->pcm[i], MIN(left, C7_WAVE_FRAMES));
+            /* A 2 ms packet may finish before a delayed timer callback.
+             * Submit the wheel stroke and its decay in the same packet. */
+            if (tick) {
+                ticks++;
+                n += c7_pulse_drain(&b->queue, b->pcm[i] + n, C7_WAVE_COLD_FRAMES - n);
+            }
         } else {
-            n = c7_pulse_render(&b->queue, b->pcm[i], C7_WAVE_FRAMES);
+            n = c7_pulse_drain(&b->queue, b->pcm[i], C7_WAVE_FRAMES);
         }
         h->dwBufferLength = n * sizeof(int16_t);
         ret = waveOutWrite(b->out, h, sizeof(*h));
@@ -142,14 +167,23 @@ static void c7_wave_pump(void *opaque)
             goto failed;
         }
     }
+    /* Leave the headphone fallback untouched on WinMM errors or when
+     * the piezo is disabled. Pair only successfully submitted strokes. */
+    if (ticks) {
+        c7_i2s_tick_submitted(ticks);
+    }
     /* No polling while idle. The next edge can always bring this forward. */
-    timer_mod(b->pump, now + (b->queue.count ? 6 : 1200));
+    int64_t next = now + (b->queue.count ? 6 : C7_WAVE_IDLE_MS);
+    if (!b->queue.count && b->queue.body.left) {
+        next = MAX(now + 3, b->release_after);
+    }
+    timer_mod(b->pump, next);
     return;
 
 failed:
     fprintf(stderr, "C7PIEZO WinMM error %u, retrying on a later drive\n", (unsigned)ret);
     c7_wave_close(b);
-    b->queue.count = 0;
+    c7_pulse_clear(&b->queue);
     b->retry_after = now + 3000;
 }
 
@@ -159,7 +193,7 @@ static void c7_piezo_stop(C7Piezo *b)
         timer_del(b->pump);
         c7_wave_close(b);
     }
-    b->queue.count = 0;
+    c7_pulse_clear(&b->queue);
     b->gate_end = 0;
     b->alarm = (C7AlarmGate){0};
     b->cancel = false;
@@ -167,7 +201,7 @@ static void c7_piezo_stop(C7Piezo *b)
 
 static void c7_piezo_cancel(C7Piezo *b)
 {
-    b->queue.count = 0;
+    c7_pulse_clear(&b->queue);
     b->gate_end = 0;
     if (b->pump) {
         b->cancel = true;
@@ -257,7 +291,9 @@ static void c7_piezo_command(IPodClassicTimerState *s, unsigned index)
                 rate / (2.0 * a->data0), pulse.length, qemu_clock_get_ms(QEMU_CLOCK_REALTIME));
     }
     if (b->pump && (drive || b->out || b->queue.count) && c7_pulse_push(&b->queue, pulse)) {
+        int64_t host_ms = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
         b->gate_end = now + (int64_t)f->data0 * NANOSECONDS_PER_SECOND / gate;
-        timer_mod(b->pump, qemu_clock_get_ms(QEMU_CLOCK_REALTIME));
+        b->release_after = host_ms + (uint64_t)f->data0 * 1000 / gate + 8;
+        timer_mod(b->pump, host_ms);
     }
 }
